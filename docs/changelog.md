@@ -2,6 +2,11 @@
 
 This changelog is written for product-facing release notes. Release dates are based on Git tag creation dates.
 
+## v2.11.2 - 2026-12-14
+
+- **Added Google Gemini support for AI ride creation and editing.**
+  `/airide` can now use Google Gemini or Claude, selected through bot configuration, while preserving the existing user workflow. AI request diagnostics and automated coverage were expanded to help identify configuration, provider, and response errors.
+
 ## v2.11.1 - 2026-10-26
 
 - **Preserved multiline meeting points in wizard previews.**
