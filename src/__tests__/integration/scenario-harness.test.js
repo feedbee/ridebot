@@ -20,6 +20,33 @@ describe('Scenario Harness Integration', () => {
     jest.useRealTimers();
   });
 
+  it('clears the coordination chat through an AI update and preserves omitted fields', async () => {
+    const harness = await createScenarioHarness();
+    const { AiRideService } = await import('../../services/AiRideService.js');
+    const owner = { id: 42, first_name: 'Owner' };
+    const chat = { id: owner.id, type: 'private' };
+    const send = text => harness.dispatchMessage({ text, chat, from: owner });
+    await send('/newride\ntitle: Gravel Loop\nwhen: tomorrow 11:00\ndist: 55\nchat: https://t.me/ride_test_chat');
+    const [ride] = harness.listRides();
+    expect(ride.chat).toBe('https://t.me/ride_test_chat');
+
+    const parse = jest.spyOn(AiRideService.prototype, 'parseRideText').mockImplementation(async (_text, options) => ({
+      params: options.isUpdate ? { chat: '-' } : {},
+      error: null
+    }));
+    try {
+      await send(`/airide #${ride.id}`);
+      await send('Remove the coordination chat.');
+      await harness.dispatchCallback({ data: 'airide:confirm:42:42', chat, from: owner });
+
+      expect(harness.getRide(ride.id)).toMatchObject({
+        title: ride.title, date: ride.date, distance: ride.distance, chat: ''
+      });
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
   it('preserves moderation and capacity when duplicating an own ride through commands', async () => {
     const harness = await createScenarioHarness();
     const owner = { id: 42, first_name: 'Owner' };

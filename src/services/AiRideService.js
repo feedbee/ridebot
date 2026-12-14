@@ -1,21 +1,17 @@
-import Anthropic from '@anthropic-ai/sdk';
 import { config } from '../config.js';
 
-const MODEL = 'claude-haiku-4-5-20251001';
 const MAX_INPUT_CHARS = 2000;
-const MAX_TOKENS = 1024;
+const TEXT_FIELDS = ['title', 'when', 'category', 'organizer', 'route', 'duration', 'chat', 'info'];
 
 /**
- * Service for parsing free-form ride descriptions using Claude AI.
+ * Service for parsing free-form ride descriptions using an AI provider.
  */
 export class AiRideService {
   /**
-   * @param {Anthropic} [client] - Optional Anthropic client (injected for testing)
+   * @param {import('../ai/AiProvider.js').AiProvider|null} [provider]
    */
-  constructor(client) {
-    this.client = client ?? (config.anthropic.apiKey
-      ? new Anthropic({ apiKey: config.anthropic.apiKey })
-      : null);
+  constructor(provider = null) {
+    this.provider = provider;
   }
 
   /**
@@ -31,20 +27,32 @@ export class AiRideService {
    *   params keys match RideParamsHelper.VALID_PARAMS (title, when, category, etc.)
    */
   async parseRideText(userText, options = {}) {
-    if (!this.client) return { params: null, error: 'service_unavailable' };
+    if (!this.provider) {
+      console.warn('/airide AI provider is not configured', { provider: config.aiRide.provider });
+      return { params: null, error: 'service_unavailable' };
+    }
 
+    const { name: provider, model } = this.provider;
+    const started = Date.now();
     try {
-      const userMessage = this._buildUserMessage(userText, options);
-      const response = await this.client.messages.create({
-        model: MODEL,
-        max_tokens: MAX_TOKENS,
-        system: this._buildSystemPrompt(options),
-        messages: [{ role: 'user', content: userMessage }]
+      const rawText = await this.provider.generateJson({
+        systemPrompt: this._buildSystemPrompt(options),
+        userMessage: this._buildUserMessage(userText, options)
       });
-
-      const rawText = response.content?.[0]?.text ?? '';
-      return this._parseResponse(rawText);
-    } catch {
+      const result = this._parseResponse(rawText);
+      if (result.error) {
+        console.warn('/airide AI response could not be parsed', {
+          provider, model, durationMs: Date.now() - started, emptyResponse: !rawText?.trim()
+        });
+      }
+      return result;
+    } catch (error) {
+      // SDK errors can include request or response data. Log only diagnostic metadata.
+      console.error('/airide AI request failed', {
+        provider, model, durationMs: Date.now() - started,
+        httpStatus: Number.isInteger(error?.status) ? error.status : null,
+        timedOut: error?.name === 'TimeoutError' || error?.name === 'AbortError'
+      });
       return { params: null, error: 'service_unavailable' };
     }
   }
@@ -56,7 +64,7 @@ export class AiRideService {
 
     const base = `You are a structured data extractor for a cycling ride scheduling bot.
 Extract ride details from the user's message and return ONLY a valid JSON object.
-Use these exact field names (all optional except title and when):
+Use these exact field names:
   title: ride name or short description
   when: date/time in natural language (e.g. "tomorrow at 6pm", "Saturday 10am")
   category: one of "mixed","road","gravel","mtb","mtb-xc","e-bike","virtual"
@@ -74,8 +82,9 @@ Use these exact field names (all optional except title and when):
   settings.requireParticipationApproval: boolean
   settings.participantLimit: integer from 0 through 1000; 0 means unlimited
 
-Set chat only when the user explicitly identifies a Telegram link as the ride's coordination chat or invite.
+Set chat to a link only when the user explicitly identifies it as the ride's Telegram coordination chat or invite.
 Do not map route links, event links, or arbitrary URLs from notes to chat.
+In update mode, return {"chat":"-"} if the user asks to remove the coordination chat, even when no link is supplied.
 
 Meeting points: At most five starting points are supported. Do not invent alternatives or split descriptive line breaks into points. Never truncate an oversized explicit list; return it for validation feedback.
 
@@ -90,17 +99,19 @@ Speed classification rules:
 Today: ${currentDate} (${timezone})
 Return ONLY valid JSON, no markdown, no explanation. Omit fields that are not mentioned.`;
 
-    if (options.dialogMessages) {
-      return `${base}
+    const mode = options.isUpdate
+      ? 'UPDATE MODE: The ride already exists. Return only fields the user explicitly wants to change. Omit unchanged fields, including title and when. Title and when are required and cannot be cleared. Use "-" to clear an optional field the user explicitly asks to remove.'
+      : 'CREATE MODE: Title and when are required to save the ride. Omit either field until the user supplies it.';
 
-This is a multi-turn conversation. The user sends multiple messages, each adding to or overriding earlier details. Extract the CURRENT state of all known fields. Later messages take priority over earlier ones for the same field.`;
+    if (options.dialogMessages) {
+      return `${base}\n\n${mode}\n\nThis is a multi-turn conversation. Keep earlier details or edits that still apply. Later messages take priority over earlier ones for the same field.`;
     }
 
-    return base;
+    return `${base}\n\n${mode}`;
   }
 
   _buildUserMessage(userText, options) {
-    const { isUpdate, originalText, followUpText, dialogMessages } = options;
+    const { originalText, followUpText, dialogMessages } = options;
 
     // Dialog mode: combine numbered messages into one block
     if (dialogMessages && dialogMessages.length > 0) {
@@ -115,13 +126,7 @@ This is a multi-turn conversation. The user sends multiple messages, each adding
       return `Original description: ${originalText.slice(0, MAX_INPUT_CHARS)}\nUser's clarification: ${followUpText.slice(0, MAX_INPUT_CHARS)}`;
     }
 
-    const text = userText.slice(0, MAX_INPUT_CHARS);
-
-    if (isUpdate) {
-      return `${text}\n[UPDATE MODE: Only extract fields the user explicitly wants to change. Use "-" to indicate a field should be cleared.]`;
-    }
-
-    return text;
+    return userText.slice(0, MAX_INPUT_CHARS);
   }
 
   _parseResponse(rawText) {
@@ -136,6 +141,18 @@ This is a multi-turn conversation. The user sends multiple messages, each adding
     }
 
     if (typeof parsed !== 'object' || Array.isArray(parsed) || parsed === null) {
+      return { params: null, error: 'invalid_response' };
+    }
+
+    if (TEXT_FIELDS.some(field => parsed[field] != null && typeof parsed[field] !== 'string')) {
+      return { params: null, error: 'invalid_response' };
+    }
+
+    if (parsed.dist != null && typeof parsed.dist !== 'string' && !Number.isFinite(parsed.dist)) {
+      return { params: null, error: 'invalid_response' };
+    }
+
+    if (parsed.title?.trim() === '-' || parsed.when?.trim() === '-') {
       return { params: null, error: 'invalid_response' };
     }
 

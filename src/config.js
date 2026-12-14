@@ -94,7 +94,10 @@ export const config = {
     clientSecret: process.env.STRAVA_CLIENT_SECRET || null,
     refreshToken: process.env.STRAVA_REFRESH_TOKEN || null,
   },
-  anthropic: {
-    apiKey: process.env.ANTHROPIC_API_KEY || null,
+  aiRide: {
+    provider: process.env.AIRIDE_PROVIDER?.trim().toLowerCase() || null,
+    geminiApiKey: process.env.GEMINI_API_KEY?.trim() || null,
+    geminiModel: process.env.GEMINI_MODEL?.trim() || undefined,
+    anthropicApiKey: process.env.ANTHROPIC_API_KEY?.trim() || null,
   }
 }; 

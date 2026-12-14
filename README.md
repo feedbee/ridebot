@@ -140,7 +140,9 @@ To update an existing ride via AI dialog:
 /airide #rideId move to next Saturday and add route links
 ```
 
-> **Note:** `/airide` is only available in private chat with the bot. Requires `ANTHROPIC_API_KEY` to be set.
+> **Note:** `/airide` is only available in private chat with the bot. Set `GEMINI_API_KEY` to use Google Gemini or `ANTHROPIC_API_KEY` to use Claude.
+
+For local diagnostics, run `npm run dev 2>&1 | rg --line-buffered '/airide'` and reproduce the error. Provider request failures are logged at error level with the HTTP status and timeout flag. Missing configuration and invalid model responses are logged as warnings. These logs omit API keys, prompts, and response bodies.
 
 ### Importing a Ride from Strava
 
@@ -377,7 +379,10 @@ The bot supports multiple ways to reference a ride:
 ## Environment Variables
 
 - `BOT_TOKEN`: Telegram bot token
-- `ANTHROPIC_API_KEY`: API key for Claude AI (required for `/airide`)
+- `GEMINI_API_KEY`: Google Gemini API key for `/airide`
+- `GEMINI_MODEL`: Optional Gemini model ID for `/airide`. Defaults to `gemini-3.8-flash`, which uses low thinking. Other models use their own thinking defaults and must support JSON responses.
+- `ANTHROPIC_API_KEY`: Anthropic API key for `/airide` (model `claude-haiku-4-5-20251001`)
+- `AIRIDE_PROVIDER`: Optional provider selection (`gemini` or `anthropic`). When unset, the bot uses Gemini if `GEMINI_API_KEY` is set and otherwise uses Anthropic if `ANTHROPIC_API_KEY` is set. An unknown provider or a missing key for the selected provider makes `/airide` unavailable. Each request goes only to the selected provider.
 - `STRAVA_CLIENT_ID`: Strava API client ID (required for `/fromstrava`)
 - `STRAVA_CLIENT_SECRET`: Strava API client secret (required for `/fromstrava`)
 - `STRAVA_REFRESH_TOKEN`: Strava OAuth refresh token (required for `/fromstrava`)

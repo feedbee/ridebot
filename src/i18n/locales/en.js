@@ -554,6 +554,7 @@ Click here to start a private chat: @botname
       sessionAlreadyActive: 'You already have an active AI ride session. Please confirm or cancel it first.',
       sessionExpired: 'Session expired. Please use /airide again.',
       parseError: '❌ Could not parse ride details. Please try again with a clearer description.',
+      serviceUnavailable: '❌ The ride description service is unavailable right now. Try again later. If the problem persists, contact the bot administrator.',
       cancelled: 'Ride creation cancelled.',
       confirmButton: '✅ Confirm',
       dialogPrompt: '🗒 Describe the ride: title, date and time, route link(s), distance and expected duration, average speed, meeting point, and any other details.',

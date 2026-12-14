@@ -29,6 +29,7 @@ import { GroupCommandHandler } from '../commands/GroupCommandHandler.js';
 import { GroupManagementService } from '../services/GroupManagementService.js';
 import { AiRideCommandHandler } from '../commands/AiRideCommandHandler.js';
 import { AiRideService } from '../services/AiRideService.js';
+import { createAiProvider } from '../ai/createAiProvider.js';
 import { FromStravaCommandHandler } from '../commands/FromStravaCommandHandler.js';
 import { replaceBotUsername } from '../utils/botUtils.js';
 import { t } from '../i18n/index.js';
@@ -54,7 +55,7 @@ export class Bot {
     const rideMessagesService = new RideMessagesService(rideService, messageFormatter);
     const notificationService = new NotificationService(settingsService, storage);
     this.wizard = new RideWizard(storage, rideService, messageFormatter, rideMessagesService);
-    const aiRideService = new AiRideService();
+    const aiRideService = new AiRideService(createAiProvider(config.aiRide));
     this.aiRideHandler = new AiRideCommandHandler(rideService, messageFormatter, rideMessagesService, aiRideService);
     this.fromStravaHandler = new FromStravaCommandHandler(rideService, messageFormatter, rideMessagesService, storage);
     this.botConfig = this.getBotConfig(

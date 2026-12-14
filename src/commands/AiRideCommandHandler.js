@@ -246,12 +246,16 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     state.messageCount++;
 
     const { params, error } = await this.aiRideService.parseRideText('', {
+      isUpdate: state.mode === 'update',
       dialogMessages: state.userMessages
     });
 
     if (error) {
       this.states.delete(stateKey);
-      await ctx.reply(this.translate(ctx, 'commands.airide.parseError'));
+      const messageKey = error === 'service_unavailable'
+        ? 'commands.airide.serviceUnavailable'
+        : 'commands.airide.parseError';
+      await ctx.reply(this.translate(ctx, messageKey));
       return;
     }
 
@@ -465,10 +469,9 @@ export class AiRideCommandHandler extends BaseCommandHandler {
 
     preview.chat = params.chat === '-' ? null : (params.chat || existingRide?.chat || null);
 
-    // additionalInfo: only free-form notes
-    if (params.info) {
-      preview.additionalInfo = params.info;
-    }
+    preview.additionalInfo = existingRide && params.info === '-'
+      ? null
+      : (params.info ?? existingRide?.additionalInfo ?? null);
 
     return preview;
   }
@@ -483,7 +486,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
   _resolvePreviewOrganizer(params, state = null, options = {}) {
     const existingRide = state?.mode === 'update' ? state.ride : null;
     if (existingRide) {
-      return params.organizer || existingRide.organizer || null;
+      return params.organizer === '-' ? null : (params.organizer ?? existingRide.organizer ?? null);
     }
 
     return this.rideService.resolveCreateOrganizer(
