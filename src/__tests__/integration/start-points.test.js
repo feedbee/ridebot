@@ -96,6 +96,23 @@ describe('starting points through real bot wiring', () => {
     expect(member(ride).startPoint).toBe('S2');
   });
 
+  it('preserves independent Telegram styles when AI returns an array of start points', async () => {
+    jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText').mockResolvedValue({
+      params: { title: 'AI Starts', when: 'tomorrow 10:00', meet: ['Park', 'Square'] }, error: null
+    });
+    await harness.dispatchRichMessage({ from: owner, chat, richMessage: { blocks: [
+      { type: 'paragraph', text: [
+        { type: 'bot_command', text: '/airide' }, ' S1: ', { type: 'bold', text: 'Park' }
+      ] },
+      { type: 'paragraph', text: ['S2: ', { type: 'italic', text: 'Square' }] }
+    ] } });
+
+    const list = '<li>S1: <b>Park</b></li><li>S2: <i>Square</i></li>';
+    expect(harness.outbox.replies.at(-1).richMessage.html).toContain(list);
+    await act('airide:confirm:42:42', owner);
+    expect(harness.outbox.replies.at(-1).richMessage.html).toContain(list);
+  });
+
   it('supports AI arrays in previews and saves, rejecting excessive arrays', async () => {
     const { AiRideService } = await import('../../services/AiRideService.js');
     const parse = jest.spyOn(AiRideService.prototype, 'parseRideText').mockResolvedValue({ params: {

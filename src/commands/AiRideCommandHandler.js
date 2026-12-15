@@ -9,7 +9,7 @@ import { RouteParser } from '../utils/route-parser.js';
 import { getRideRoutes, parseRouteEntries } from '../utils/route-links.js';
 import { UserProfile } from '../models/UserProfile.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
-import { FORMATTED_PARAM_FIELDS, formatMeetingInput } from '../utils/ride-formatted-fields.js';
+import { FORMATTED_PARAM_FIELDS, formatMeetingInput, joinFormattedMeetingPoints } from '../utils/ride-formatted-fields.js';
 import { escapeHtml } from '../utils/html-escape.js';
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
 import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifecycle.js';
@@ -50,25 +50,40 @@ function restoreRichNotes(params, inputs, availableBlocks) {
   return { params: { ...rideParams, info: notes.text }, notes };
 }
 
+function findFormattedValue(value, inputs, format) {
+  if (typeof value !== 'string' || !value || value === '-') return undefined;
+  for (const { source, start } of inputs) {
+    const offset = source.text.indexOf(value, start);
+    if (offset < 0) continue;
+    if (source.text.indexOf(value, offset + 1) >= 0) return undefined;
+    const before = offset > start ? source.text[offset - 1] : '';
+    const after = source.text[offset + value.length] || '';
+    if ((/[\p{L}\p{N}]$/u.test(before) && /^[\p{L}\p{N}]/u.test(value))
+        || (/[\p{L}\p{N}]$/u.test(value) && /^[\p{L}\p{N}]/u.test(after))) return undefined;
+    const candidate = format(source, offset, offset + value.length);
+    return candidate.html !== escapeHtml(candidate.text) ? candidate : undefined;
+  }
+}
+
 function findSourceFormatting(params, inputs) {
   const formatted = {};
+  const latestFirst = [...inputs].reverse();
   for (const [key, policy] of Object.entries(FORMATTED_PARAM_FIELDS)) {
     const value = params[key];
-    if (typeof value !== 'string' || !value || value === '-') continue;
-    for (const { source, start } of [...inputs].reverse()) {
-      const offset = source.text.indexOf(value, start);
-      if (offset < 0) continue;
-      if (source.text.indexOf(value, offset + 1) >= 0) break;
-      const before = offset > start ? source.text[offset - 1] : '';
-      const after = source.text[offset + value.length] || '';
-      if ((/[\p{L}\p{N}]$/u.test(before) && /^[\p{L}\p{N}]/u.test(value))
-          || (/[\p{L}\p{N}]$/u.test(value) && /^[\p{L}\p{N}]/u.test(after))) break;
-      const candidate = key === 'meet'
-        ? formatMeetingInput(source, offset, offset + value.length)
-        : source.format(source.blocks ? undefined : policy, offset, offset + value.length);
-      if (candidate.html !== escapeHtml(candidate.text)) formatted[key] = candidate;
-      break;
+    const formatInline = (source, start, end) => source.format(source.blocks ? undefined : policy, start, end);
+    if (key === 'meet' && Array.isArray(value)) {
+      const { points } = parseMeetingPoints(value);
+      if (!points) continue;
+      const matches = points.map(point => findFormattedValue(point, latestFirst, formatInline));
+      if (matches.some(Boolean)) {
+        formatted.meet = joinFormattedMeetingPoints(points.map((point, index) =>
+          matches[index] ?? { text: point, html: escapeHtml(point) }
+        ));
+      }
+      continue;
     }
+    const candidate = findFormattedValue(value, latestFirst, key === 'meet' ? formatMeetingInput : formatInline);
+    if (candidate) formatted[key] = candidate;
   }
   return formatted;
 }

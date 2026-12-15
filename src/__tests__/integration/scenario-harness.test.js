@@ -635,6 +635,21 @@ describe('Scenario Harness Integration', () => {
     });
   });
 
+  it('truncates the wizard prompt when revisiting a long unformatted title', async () => {
+    const harness = await createScenarioHarness();
+    const title = 'T'.repeat(5000);
+    await harness.dispatchMessage({ text: '/newride' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: title }
+    ] } });
+    await harness.dispatchCallback({ data: 'wizard:back' });
+
+    const prompt = harness.outbox.edits.at(-1).richMessage.html;
+    expect(prompt).not.toContain(title);
+    expect(prompt).toContain('T'.repeat(3900));
+    expect(harness.bot.wizard.wizardStates.get('200:100').data.title).toBe(title);
+  });
+
   it('keeps the previous wizard value after an unsupported Rich Message without text', async () => {
     const harness = await createScenarioHarness();
     await harness.dispatchMessage({ text: '/newride' });

@@ -3,7 +3,7 @@ import { meetingPointRanges, meetingPointsToInput } from './start-points.js';
 
 export const FORMATTED_PARAM_FIELDS = Object.freeze({
   organizer: { valueKey: 'organizer', htmlKey: 'organizerHtml' },
-  meet: { valueKey: 'meetingPoint', htmlKey: 'meetingPointHtml' },
+  meet: { valueKey: 'meetingPoint', htmlKey: 'meetingPointHtml', alternateKey: 'meetingPoints' },
   info: { valueKey: 'additionalInfo', htmlKey: 'additionalInfoHtml', allowBlocks: true }
 });
 
@@ -25,8 +25,9 @@ export function applyFormattedParamFields(target, params, formattedParams = {}, 
 }
 
 export function clearStaleFormattedFields(updates) {
-  for (const { valueKey, htmlKey } of Object.values(FORMATTED_PARAM_FIELDS)) {
-    if (Object.hasOwn(updates, valueKey) && !Object.hasOwn(updates, htmlKey)) {
+  for (const { valueKey, htmlKey, alternateKey } of Object.values(FORMATTED_PARAM_FIELDS)) {
+    const changesValue = Object.hasOwn(updates, valueKey) || (alternateKey && Object.hasOwn(updates, alternateKey));
+    if (changesValue && !Object.hasOwn(updates, htmlKey)) {
       updates[htmlKey] = null;
     }
   }

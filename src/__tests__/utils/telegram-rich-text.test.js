@@ -87,6 +87,17 @@ describe('TelegramRichText', () => {
     expect(source.format().html).toBe(source.text);
   });
 
+  it.each([
+    ['paragraphs', { type: 'paragraph', text: 'Ride' }, 500],
+    ['photos', { type: 'photo', photo: [{ file_id: 'photo_file' }] }, 50]
+  ])('falls back to text when %s leave no room for announcement content', (_label, block, count) => {
+    const { html, text } = TelegramRichText.fromRichMessage({
+      blocks: Array(count).fill(block)
+    }, { allowBlocks: true });
+
+    expect(TelegramRichText.renderStoredHtml(html, text, { allowBlocks: true })).toBe(text);
+  });
+
   describe('regular message entities', () => {
     it('ignores malformed entities that split a surrogate pair', () => {
       const result = TelegramRichText.fromText('🚲 ride', [{ type: 'bold', offset: 1, length: 3 }]);

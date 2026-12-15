@@ -5,6 +5,13 @@ const INLINE_HTML_TAGS = new Set(['b', 'i', 'u', 's', 'tg-spoiler', 'code', 'sub
 const BLOCK_HTML_TAGS = new Set(['p', 'pre', 'blockquote', 'cite', 'ul', 'ol', 'li',
   'table', 'caption', 'tr', 'td', 'th', 'tg-map', 'tg-math-block', 'img', 'figure', 'figcaption',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'aside', 'footer', 'hr', 'details', 'summary']);
+// Leave room for the announcement header, teaser, ride details, and controls.
+const MAX_FIELD_BLOCKS = 450;
+const MAX_FIELD_MEDIA = 49;
+const MAX_FIELD_DEPTH = 14;
+const COUNTED_TAGS = new Set([...BLOCK_HTML_TAGS].filter(tag =>
+  !['caption', 'td', 'th', 'figcaption', 'cite', 'summary'].includes(tag)
+));
 const MAP_TAG = /^<tg-map lat="(-?[\d.]+)" long="(-?[\d.]+)" zoom="(\d+)">$/;
 
 export function validMap(latitude, longitude, zoom) {
@@ -70,6 +77,8 @@ export function validateStoredHtml(html, plainText, allowBlocks) {
   const tokens = html.match(/<[^>]*>|[^<]+/g) || [];
   if (tokens.join('') !== html) return false;
   const stack = [];
+  let blocks = 0;
+  let media = 0;
   for (const token of tokens) {
     if (!token.startsWith('<')) continue;
     const closing = token.match(/^<\/([a-z][a-z0-9-]*)>$/);
@@ -78,8 +87,12 @@ export function validateStoredHtml(html, plainText, allowBlocks) {
       continue;
     }
     if (!isAllowedOpeningTag(token, allowBlocks)) return false;
-    if (token === '<br>' || token === '<hr>' || token.startsWith('<img ')) continue;
-    stack.push(token.match(/^<([a-z][a-z0-9-]*)/)[1]);
+    const tag = token.match(/^<([a-z][a-z0-9-]*)/)[1];
+    if (COUNTED_TAGS.has(tag) && ++blocks > MAX_FIELD_BLOCKS) return false;
+    if (tag === 'img' && ++media > MAX_FIELD_MEDIA) return false;
+    if (tag === 'br' || tag === 'hr' || tag === 'img') continue;
+    stack.push(tag);
+    if (stack.length > MAX_FIELD_DEPTH) return false;
   }
   if (stack.length !== 0) return false;
 

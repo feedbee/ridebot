@@ -601,6 +601,14 @@ export class RideWizard {
         }
       }
 
+      if (typeof message === 'string' && message.length > MAX_RICH_MESSAGE_LENGTH) {
+        message = toOutgoingMessage(truncateRichHtml(
+          richListMessage(message).html,
+          MAX_RICH_MESSAGE_LENGTH,
+          this.translate(ctx, 'formatter.truncateMarker')
+        ));
+      }
+
       // Build keyboard based on field type
       keyboard = this.buildFieldKeyboard(state, fieldConfig, ctx);
     } else {

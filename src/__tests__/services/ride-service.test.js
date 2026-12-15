@@ -1006,17 +1006,18 @@ describe('RideService', () => {
   });
 
   describe('Ride Updates from Parameters', () => {
-    it('clears stale HTML through the generic update contract', async () => {
+    it.each([
+      { meetingPoint: 'Plain replacement' },
+      { meetingPoints: ['Plain replacement'] }
+    ])('clears stale HTML through the generic update contract (%j)', async updates => {
       const ride = await rideService.createRide({
         ...testRide,
         meetingPointHtml: '<b>Test Location</b>'
       });
 
-      const updated = await rideService.updateRide(ride.id, {
-        meetingPoint: 'Plain replacement'
-      });
+      const updated = await rideService.updateRide(ride.id, updates);
 
-      expect(updated.meetingPointHtml).toBeNull();
+      expect(updated).toMatchObject({ meetingPoint: 'Plain replacement', meetingPointHtml: null });
     });
 
     it('replaces formatted content and clears stale HTML for plain updates', async () => {
