@@ -1,4 +1,6 @@
 import { FORMATTED_PARAM_FIELDS, applyFormattedParamFields, clearStaleFormattedFields } from '../utils/ride-formatted-fields.js';
+import { getMeetingPoints } from '../utils/start-points.js';
+import { speedFieldToInput } from '../utils/pace-groups.js';
 import { RouteParser } from '../utils/route-parser.js';
 import { FieldProcessor } from '../utils/FieldProcessor.js';
 import { config } from '../config.js';
@@ -6,6 +8,7 @@ import { t } from '../i18n/index.js';
 import { getRideRoutes } from '../utils/route-links.js';
 import { UserProfile } from '../models/UserProfile.js';
 import { SettingsService } from './SettingsService.js';
+import { RIDE_ARCHIVE_AFTER_HOURS, isFutureRideDate, isRideArchived } from './ride-lifecycle.js';
 
 const SELF_ORGANIZER_REFERENCES = new Set([
   'i',
@@ -16,6 +19,13 @@ const SELF_ORGANIZER_REFERENCES = new Set([
   'я сама',
   'сам',
   'сама'
+]);
+
+const RIDE_CONTENT_FIELDS = new Set([
+  'title', 'category', 'organizer', 'date', 'meetingPoint', 'meetingPoints', 'routes', 'routeLink',
+  'distance', 'duration', 'speedMin', 'speedMax', 'cruisingSpeedMin',
+  'cruisingSpeedMax', 'speedGroups', 'cruisingSpeedGroups', 'chat', 'additionalInfo',
+  ...Object.values(FORMATTED_PARAM_FIELDS).map(field => field.htmlKey)
 ]);
 
 /**
@@ -63,6 +73,23 @@ export class RideService {
   }
 
   /**
+   * Create a user-supplied ride after validating its start time at save time.
+   * @param {Object} rideData
+   * @param {UserProfile|null} [creatorProfile]
+   * @param {{language?: string, now?: Date}} [options]
+   * @returns {Promise<{ride: Object|null, error: string|null}>}
+   */
+  async createRideContent(rideData, creatorProfile = null, options = {}) {
+    const operationNow = options.now ?? new Date();
+    if (!isFutureRideDate(rideData?.date, operationNow)) {
+      return { ride: null, error: this.translate(options.language, 'parsers.date.pastDate') };
+    }
+
+    const ride = await this.createRide(rideData, creatorProfile);
+    return { ride, error: null };
+  }
+
+  /**
    * Update an existing ride
    * @param {string} rideId - Ride ID
    * @param {Object} updates - Updates to apply
@@ -73,22 +100,46 @@ export class RideService {
     let updatesToApply = { ...updates };
     clearStaleFormattedFields(updatesToApply);
 
-    if (
-      updatesToApply.settings !== undefined
-    ) {
-      const existingRide = await this.storage.getRide(rideId);
-      if (!existingRide) {
-        throw new Error('Ride not found');
-      }
-
-      updatesToApply.settings = SettingsService.resolveUpdatedRideSettings(existingRide, updatesToApply);
-    }
-
     // Only set updatedBy if userId is provided and there are other updates
     if (userId !== null && Object.keys(updatesToApply).length > 0) {
       updatesToApply.updatedBy = userId;
     }
     return await this.storage.updateRide(rideId, updatesToApply);
+  }
+
+  /**
+   * Update user-editable ride content while enforcing lifecycle rules.
+   * Ride settings are administrative and remain editable after archival.
+   * @param {string} rideId
+   * @param {Object} updates
+   * @param {number|null} [userId]
+   * @param {{language?: string, now?: Date}} [options]
+   * @returns {Promise<{ride: Object|null, error: string|null}>}
+   */
+  async updateRideContent(rideId, updates, userId = null, options = {}) {
+    const existingRide = await this.storage.getRide(rideId);
+    if (!existingRide) {
+      return { ride: null, error: this.translate(options.language, 'services.ride.notFound') };
+    }
+
+    const operationNow = options.now ?? new Date();
+    const changesContent = Object.keys(updates).some(key => RIDE_CONTENT_FIELDS.has(key));
+    if (changesContent && isRideArchived(existingRide, operationNow)) {
+      const hasNewFutureDate = Object.hasOwn(updates, 'date') &&
+        new Date(updates.date).getTime() !== new Date(existingRide.date).getTime() &&
+        isFutureRideDate(updates.date, operationNow);
+      if (!hasNewFutureDate) {
+        return {
+          ride: null,
+          error: this.translate(options.language, 'services.ride.archivedUpdate', {
+            hours: RIDE_ARCHIVE_AFTER_HOURS
+          })
+        };
+      }
+    }
+
+    const ride = await this.updateRide(rideId, updates, userId);
+    return { ride, error: null };
   }
 
   /**
@@ -98,6 +149,19 @@ export class RideService {
    */
   async getRide(rideId) {
     return await this.storage.getRide(rideId);
+  }
+
+  /** Atomically append a tracked message.
+   * @param {string} rideId
+   * @param {Object} message
+   */
+  async addRideMessage(rideId, message) {
+    return await this.storage.addRideMessage(rideId, message);
+  }
+
+  /** Atomically remove tracked messages without replacing concurrent additions. */
+  async removeRideMessages(rideId, messages) {
+    return await this.storage.removeRideMessages(rideId, messages);
   }
 
   /**
@@ -160,14 +224,78 @@ export class RideService {
    * @returns {Promise<Object>} - Success status and updated ride
    */
   async setParticipation(rideId, participantProfile, state) {
-    // Check if user is already in the desired state
-    const currentState = await this.storage.getParticipation(rideId, participantProfile.userId);
-    if (currentState === state) {
-      return { success: false, ride: null };
-    }
-
     const result = await this.storage.setParticipation(rideId, state, participantProfile);
-    return { success: true, ride: result.ride, previousState: currentState };
+    const success = result.status === 'changed';
+    return {
+      ...result,
+      success,
+      ride: success ? result.ride : null
+    };
+  }
+
+  /** Select a group through the conditional persistence boundary.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setPaceGroup(rideId, userId, group) {
+    return this.storage.setPaceGroup(rideId, userId, group);
+  }
+
+  /** Select a start point for a participating user.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setStartPoint(rideId, userId, group) {
+    return this.storage.setStartPoint(rideId, userId, group);
+  }
+
+  /** Set participation only if the ride's approval mode still matches the service decision. */
+  async setParticipationForRideMode(
+    rideId,
+    participantProfile,
+    state,
+    requireParticipationApproval,
+    expectedState
+  ) {
+    if (expectedState === state) return { success: false, ride: null, reason: 'already_in_state' };
+    const result = await this.storage.setParticipationForRideMode(
+      rideId,
+      state,
+      participantProfile,
+      requireParticipationApproval,
+      expectedState
+    );
+    if (!result) return { success: false, ride: null, reason: 'ride_changed' };
+    const success = result.status === 'changed';
+    return {
+      ...result,
+      success,
+      ride: success ? result.ride : null,
+      reason: success ? undefined : result.status
+    };
+  }
+
+  /** Atomically decide a currently pending participation application. */
+  async decideParticipation(rideId, participantProfile, targetState) {
+    const result = await this.storage.setParticipationIfCurrent(
+      rideId,
+      participantProfile.userId,
+      'thinking',
+      targetState,
+      participantProfile
+    );
+    if (!result) return { success: false, reason: 'ride_changed' };
+    const success = result.status === 'changed';
+    return {
+      ...result,
+      success,
+      ride: success ? result.ride : null,
+      reason: success ? undefined : result.status
+    };
   }
 
   /**
@@ -177,33 +305,20 @@ export class RideService {
    * @returns {Promise<Object>} - Cancelled ride
    */
   async cancelRide(rideId, userId = null) {
-    const updates = {
-      cancelled: true
-    };
-    
-    if (userId !== null) {
-      updates.updatedBy = userId;
-    }
-    
-    return this.storage.updateRide(rideId, updates);
+    return this.setRideCancelled(rideId, true, userId);
   }
-  
-  /**
-   * Resume a cancelled ride
-   * @param {string} rideId - Ride ID
-   * @param {number} userId - User ID
-   * @returns {Promise<Object>} - Resumed ride
-   */
+
   async resumeRide(rideId, userId = null) {
-    const updates = {
-      cancelled: false
-    };
-    
-    if (userId !== null) {
-      updates.updatedBy = userId;
+    return this.setRideCancelled(rideId, false, userId);
+  }
+
+  async setRideCancelled(rideId, cancelled, userId) {
+    const result = await this.storage.setRideCancelledIfActive(rideId, cancelled, userId);
+    if (!result) return null;
+    if (result.status !== 'changed') {
+      throw Object.assign(new Error(result.status), { code: result.status });
     }
-    
-    return this.storage.updateRide(rideId, updates);
+    return result.ride;
   }
 
   /**
@@ -247,8 +362,7 @@ export class RideService {
       rideData.organizer = this.resolveCreateOrganizer(rideData.organizer, creatorProfile, { language });
       if (rideData.organizer !== inputOrganizer) rideData.organizerHtml = null;
 
-      const ride = await this.createRide(rideData, creatorProfile);
-      return { ride, error: null };
+      return await this.createRideContent(rideData, creatorProfile, options);
     } catch (error) {
       console.error('Error creating ride:', error);
       return { ride: null, error: this.translate(language, 'services.ride.errorCreatingRide') };
@@ -326,8 +440,7 @@ export class RideService {
         return { ride, error: null };
       }
       
-      const ride = await this.updateRide(rideId, updates, userId);
-      return { ride, error: null };
+      return await this.updateRideContent(rideId, updates, userId, options);
     } catch (error) {
       console.error('Error updating ride:', error);
       return { ride: null, error: this.translate(language, 'services.ride.errorUpdatingRide') };
@@ -360,7 +473,7 @@ export class RideService {
       title: params.title !== undefined ? params.title : originalRide.title,
       category: params.category !== undefined ? params.category : originalRide.category,
       organizer: params.organizer !== undefined ? params.organizer : originalRide.organizer,
-      meet: params.meet !== undefined ? params.meet : originalRide.meetingPoint,
+      meet: params.meet !== undefined ? params.meet : getMeetingPoints(originalRide),
       route: explicitRouteClear
         ? []
         : params.route !== undefined
@@ -368,6 +481,7 @@ export class RideService {
         : getRideRoutes(originalRide).map(route => route.label ? `${route.label} | ${route.url}` : route.url),
       dist: params.dist !== undefined ? params.dist : originalRide.distance?.toString(),
       duration: params.duration !== undefined ? params.duration : originalRide.duration?.toString(),
+      chat: params.chat === '-' ? undefined : (params.chat !== undefined ? params.chat : originalRide.chat),
       info: params.info !== undefined ? params.info : originalRide.additionalInfo
     };
     
@@ -384,23 +498,18 @@ export class RideService {
         if (params[paramName] !== '-') mergedParams[paramName] = params[paramName];
         continue;
       }
-      const min = originalRide[`${prefix}Min`];
-      const max = originalRide[`${prefix}Max`];
-      if (min != null && max != null && min === max) mergedParams[paramName] = `${min}`;
-      else if (min != null && max != null) mergedParams[paramName] = `${min}-${max}`;
-      else if (min != null) mergedParams[paramName] = `${min}+`;
-      else if (max != null) mergedParams[paramName] = `-${max}`;
+      const input = speedFieldToInput(originalRide, prefix);
+      if (input !== undefined) mergedParams[paramName] = input;
     }
     
-    // Copy ride settings from the original ride when duplicating your own ride.
-    if (originalRide.createdBy === creatorProfile.userId) {
-      const originalSettings = SettingsService.getRideSettingsSnapshot(originalRide);
-      ['notifyParticipation', 'allowReposts'].forEach(settingName => {
-        const paramName = `settings.${settingName}`;
-        if (params[paramName] === undefined) {
-          mergedParams[paramName] = originalSettings[settingName] ? 'yes' : 'no';
-        }
-      });
+    // Copy an own ride's complete snapshot, then apply explicit setting overrides.
+    const settings = originalRide.createdBy === creatorProfile.userId
+      ? SettingsService.getRideSettingsSnapshot(originalRide)
+      : {};
+    for (const settingName of Object.keys(SettingsService.getSystemRideDefaults())) {
+      const explicit = params.settings?.[settingName] ?? params[`settings.${settingName}`];
+      const value = explicit !== undefined ? explicit : settings[settingName];
+      if (value !== undefined) mergedParams[`settings.${settingName}`] = value;
     }
 
     const formattedParams = { ...(options.formattedParams || {}) };

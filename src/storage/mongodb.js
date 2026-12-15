@@ -1,11 +1,22 @@
+import { buildStartPointCleanup, buildStartPointSelection, startPointNamesExpression } from './mongo-start-points.js';
+import { normalizeMeetingFields, getStartPoints, START_POINT_NAMES } from '../utils/start-points.js';
+import { normalizeSpeedFields, getPaceGroups, PACE_GROUP_NAMES, SPEED_PREFIXES } from '../utils/pace-groups.js';
+import { buildPaceGroupCleanup, buildPaceGroupSelection, paceGroupNamesExpression } from './mongo-pace-groups.js';
+import { isRideArchived } from '../services/ride-lifecycle.js';
+import { buildActiveRideFilter } from './mongo-ride-lifecycle.js';
+import { BOOLEAN_RIDE_SETTING_NAMES } from '../models/ride-settings.js';
+import { MIN_PARTICIPANT_LIMIT, MAX_PARTICIPANT_LIMIT } from '../utils/participant-limit.js';
 import mongoose from 'mongoose';
 import { StorageInterface } from './interface.js';
 import { config } from '../config.js';
 import { DEFAULT_CATEGORY, normalizeCategory } from '../utils/category-utils.js';
 import { MigrationRunner } from '../migrations/MigrationRunner.js';
 import { getRideRoutes, normalizeRoutes } from '../utils/route-links.js';
+import { buildCapacityFilter, buildParticipationUpdate, createParticipantData } from './mongo-participation.js';
 
 const participantSchema = new mongoose.Schema({
+  startPoint: { type: String, enum: START_POINT_NAMES, default: undefined },
+  paceGroup: { type: String, enum: PACE_GROUP_NAMES, default: undefined },
   userId: { type: Number, required: true },
   username: { type: String, default: '' }, // Optional as Telegram usernames are optional
   firstName: { type: String, default: '' },
@@ -37,25 +48,39 @@ const routeSchema = new mongoose.Schema({
 }, { _id: false });
 
 const rideSettingsSchema = new mongoose.Schema({
-  notifyParticipation: { type: Boolean },
-  allowReposts: { type: Boolean }
+  ...Object.fromEntries(BOOLEAN_RIDE_SETTING_NAMES.map(name => [name, { type: Boolean }])),
+  participantLimit: {
+    type: Number,
+    min: MIN_PARTICIPANT_LIMIT,
+    max: MAX_PARTICIPANT_LIMIT,
+    validate: Number.isInteger
+  }
 }, { _id: false });
+
+const speedGroupSchema = new mongoose.Schema({ min: Number, max: Number }, { _id: false });
+const speedGroupsField = { type: [speedGroupSchema], default: undefined,
+  validate: values => values.length <= PACE_GROUP_NAMES.length };
 
 const rideSchema = new mongoose.Schema({
   title: { type: String, required: true },
   category: { type: String, default: DEFAULT_CATEGORY },
   date: { type: Date, required: true },
   messages: [messageSchema],
+  applicationMessages: [{ userId: Number, chatId: Number, messageId: Number }],
   routes: [routeSchema],
   routeLink: String,
   meetingPoint: String,
   meetingPointHtml: String,
+  meetingPoints: { type: [String], default: undefined, validate: values => values.length <= 5 && values.every(value => value.trim().length > 0) },
   distance: Number,
   duration: Number,
+  speedGroups: speedGroupsField,
+  cruisingSpeedGroups: speedGroupsField,
   speedMin: Number,
   speedMax: Number,
   cruisingSpeedMin: Number,
   cruisingSpeedMax: Number,
+  chat: String,
   additionalInfo: String,
   additionalInfoHtml: String,
   settings: { type: rideSettingsSchema, default: undefined },
@@ -138,6 +163,7 @@ export class MongoDBStorage extends StorageInterface {
   }
 
   async createRide(ride) {
+    ride = normalizeMeetingFields(normalizeSpeedFields(ride));
     let rideData = {
       ...ride,
       category: normalizeCategory(ride.category),
@@ -157,30 +183,53 @@ export class MongoDBStorage extends StorageInterface {
     return this.mapRideToInterface(newRide);
   }
 
+  /** Change cancellation only for an active ride; report archival or an unchanged state. */
+  async setRideCancelledIfActive(rideId, cancelled, userId) {
+    const updates = { cancelled };
+    if (userId !== null) updates.updatedBy = userId;
+    if (userId) updates.updatedAt = new Date();
+    const ride = await Ride.findOneAndUpdate(
+      { _id: rideId, ...buildActiveRideFilter(), cancelled: cancelled ? { $ne: true } : true },
+      { $set: updates },
+      { returnDocument: 'after' }
+    );
+    if (ride) return { status: 'changed', ride: this.mapRideToInterface(ride) };
+    const currentRide = await Ride.findById(rideId);
+    if (!currentRide) return null;
+    return { status: isRideArchived(currentRide) ? 'ride_archived' : 'already_in_state' };
+  }
+
+  /** Update content and individual settings without replacing other settings.
+   * @param {string} rideId
+   * @param {Object} updates
+   * @returns {Promise<Object>}
+   */
   async updateRide(rideId, updates) {
-    const ride = await Ride.findById(rideId);
-    if (!ride) {
-      throw new Error('Ride not found');
+    updates = normalizeMeetingFields(normalizeSpeedFields(updates));
+    const { settings, ...fields } = updates;
+    if (fields.updatedBy) fields.updatedAt = new Date();
+    if (fields.category !== undefined) fields.category = normalizeCategory(fields.category);
+    if (fields.routes !== undefined) fields.routes = normalizeRoutes(fields.routes);
+    for (const [key, value] of Object.entries(settings || {})) fields[`settings.${key}`] = value;
+    const changesGroups = SPEED_PREFIXES.some(prefix => Object.hasOwn(fields, `${prefix}Groups`)) || Object.hasOwn(fields, 'meetingPoints');
+    if (changesGroups) {
+      // Mongoose does not cast or validate aggregation update pipelines.
+      const patch = new Ride(fields);
+      await patch.validate(Object.keys(fields));
+      const castFields = patch.toObject();
+      for (const key of Object.keys(fields)) {
+        if (fields[key] !== undefined) fields[key] = key.split('.').reduce((value, part) => value?.[part], castFields);
+      }
     }
-
-    // Preserve the messages array if it's not being updated
-    // This is critical to ensure message tracking works properly
-    let updatesToApply = { ...updates };
-
-    // Set updatedAt to current time only if updatedBy is set
-    if (updatesToApply.updatedBy) {
-      updatesToApply.updatedAt = new Date();
-    }
-
-    if (updatesToApply.category !== undefined) {
-      updatesToApply.category = normalizeCategory(updatesToApply.category);
-    }
-    if (updatesToApply.routes !== undefined) {
-      updatesToApply.routes = normalizeRoutes(updatesToApply.routes);
-    }
-    // Apply updates
-    Object.assign(ride, updatesToApply);
-    await ride.save();
+    // Pipeline literals prevent strings such as "$..." being evaluated as expressions.
+    const update = changesGroups
+      ? [{ $set: Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)
+          .map(([key, value]) => [key, { $literal: value }])) }, buildPaceGroupCleanup(), buildStartPointCleanup()]
+      : { $set: fields };
+    const ride = Object.keys(fields).length
+      ? await Ride.findByIdAndUpdate(rideId, update, { returnDocument: 'after', runValidators: true, ...(changesGroups ? { updatePipeline: true } : {}) })
+      : await Ride.findById(rideId);
+    if (!ride) throw new Error('Ride not found');
     return this.mapRideToInterface(ride);
   }
 
@@ -192,6 +241,41 @@ export class MongoDBStorage extends StorageInterface {
       console.error('Error getting ride:', error);
       return null;
     }
+  }
+
+  /** Atomically append one tracked announcement. */
+  async addRideMessage(rideId, message) {
+    const ride = await Ride.findByIdAndUpdate(
+      rideId, { $push: { messages: message } }, { returnDocument: 'after', runValidators: true }
+    );
+    if (!ride) throw new Error('Ride not found');
+    return this.mapRideToInterface(ride);
+  }
+
+  async removeRideMessages(rideId, messages) {
+    const ride = await Ride.findByIdAndUpdate(
+      rideId,
+      { $pull: { messages: { $or: messages.map(({ chatId, messageId }) => ({ chatId, messageId })) } } },
+      { returnDocument: 'after' }
+    );
+    if (!ride) throw new Error('Ride not found');
+    return this.mapRideToInterface(ride);
+  }
+
+  /** Add one tracked moderation request.
+   * @param {string} rideId
+   * @param {Object} message
+   */
+  async addApplicationMessage(rideId, message) {
+    await Ride.findByIdAndUpdate(rideId, { $push: { applicationMessages: message } });
+  }
+
+  /** Remove one tracked moderation request.
+   * @param {string} rideId
+   * @param {Object} message
+   */
+  async removeApplicationMessage(rideId, message) {
+    await Ride.findByIdAndUpdate(rideId, { $pull: { applicationMessages: { chatId: message.chatId, messageId: message.messageId } } });
   }
 
   async getRidesByCreator(userId, skip, limit) {
@@ -295,33 +379,194 @@ export class MongoDBStorage extends StorageInterface {
   }
 
   async setParticipation(rideId, state, participantProfile) {
-    const ride = await Ride.findById(rideId);
-    if (!ride) {
+    const currentRide = await Ride.findById(rideId);
+    if (!currentRide) {
       throw new Error('Ride not found');
     }
 
-    // Ensure participation structure exists
-    if (!ride.participation) {
-      ride.participation = { joined: [], thinking: [], skipped: [] };
+    const participation = currentRide.participation || { joined: [], thinking: [], skipped: [] };
+    const previousState = ['joined', 'thinking', 'skipped']
+      .find(candidate => participation[candidate].some(
+        participant => participant.userId === participantProfile.userId
+      )) || null;
+    if (previousState === state) {
+      return {
+        status: 'already_in_state',
+        ride: this.mapRideToInterface(currentRide),
+        previousState
+      };
     }
 
-    // Remove user from all states first
-    ride.participation.joined = ride.participation.joined.filter(p => p.userId !== participantProfile.userId);
-    ride.participation.thinking = ride.participation.thinking.filter(p => p.userId !== participantProfile.userId);
-    ride.participation.skipped = ride.participation.skipped.filter(p => p.userId !== participantProfile.userId);
+    const participantData = { _id: new mongoose.Types.ObjectId(), ...createParticipantData(participantProfile) };
 
-    // Add user to the specified state
-    const participantData = {
-      userId: participantProfile.userId,
-      username: participantProfile.username,
-      firstName: participantProfile.firstName || '',
-      lastName: participantProfile.lastName || '',
-      createdAt: new Date()
+    const filter = {
+      _id: rideId,
+      [`participation.${state}.userId`]: { $ne: participantProfile.userId }
     };
+    Object.assign(filter, buildCapacityFilter(state));
 
-    ride.participation[state].push(participantData);
-    await ride.save();
-    return { ride: this.mapRideToInterface(ride) };
+    const nextParticipation = buildParticipationUpdate(state, participantData);
+
+    const updatedRide = await Ride.findOneAndUpdate(
+      filter,
+      [{ $set: nextParticipation }],
+      { returnDocument: 'after', updatePipeline: true }
+    );
+    if (updatedRide) {
+      return {
+        status: 'changed',
+        ride: this.mapRideToInterface(updatedRide),
+        previousState
+      };
+    }
+
+    const unchangedRide = await Ride.findById(rideId);
+    if (!unchangedRide) throw new Error('Ride not found');
+    const currentState = ['joined', 'thinking', 'skipped']
+      .find(candidate => unchangedRide.participation?.[candidate]?.some(
+        participant => participant.userId === participantProfile.userId
+      )) || null;
+    return {
+      status: currentState === state ? 'already_in_state' : 'participant_limit_reached',
+      ride: this.mapRideToInterface(unchangedRide),
+      previousState: currentState
+    };
+  }
+
+  async setParticipationForRideMode(rideId, state, participantProfile, requireParticipationApproval, expectedState) {
+    const participantData = createParticipantData(participantProfile);
+    const approvalFilter = requireParticipationApproval
+      ? { 'settings.requireParticipationApproval': true }
+      : { 'settings.requireParticipationApproval': { $ne: true } };
+    const participationFilter = expectedState
+      ? { [`participation.${expectedState}.userId`]: participantProfile.userId }
+      : {
+          'participation.joined.userId': { $ne: participantProfile.userId },
+          'participation.thinking.userId': { $ne: participantProfile.userId },
+          'participation.skipped.userId': { $ne: participantProfile.userId }
+        };
+    const nextParticipation = buildParticipationUpdate(state, participantData);
+    const filter = { _id: rideId, ...buildActiveRideFilter(), cancelled: { $ne: true }, ...approvalFilter, ...participationFilter };
+    Object.assign(filter, buildCapacityFilter(state));
+    const ride = await Ride.findOneAndUpdate(
+      filter,
+      [{ $set: nextParticipation }],
+      { returnDocument: 'after', updatePipeline: true }
+    );
+    if (ride) {
+      return { status: 'changed', ride: this.mapRideToInterface(ride), previousState: expectedState };
+    }
+
+    const unchangedRide = await Ride.findById(rideId);
+    if (unchangedRide && isRideArchived(unchangedRide)) return { status: 'ride_archived' };
+    const actualState = ['joined', 'thinking', 'skipped'].find(participationState =>
+      unchangedRide?.participation?.[participationState]?.some(
+        participant => participant.userId === participantProfile.userId
+      )
+    ) || null;
+    const sameMode = (unchangedRide?.settings?.requireParticipationApproval === true)
+      === requireParticipationApproval;
+    const participantLimit = unchangedRide?.settings?.participantLimit ?? 0;
+    if (unchangedRide && !unchangedRide.cancelled && sameMode && actualState === expectedState
+      && state === 'joined' && participantLimit > 0
+      && (unchangedRide.participation?.joined?.length || 0) >= participantLimit) {
+      return {
+        status: 'participant_limit_reached',
+        ride: this.mapRideToInterface(unchangedRide),
+        previousState: actualState
+      };
+    }
+    return null;
+  }
+
+  async setParticipationIfCurrent(rideId, userId, expectedState, targetState, participantProfile) {
+    const participantData = createParticipantData(participantProfile);
+    const filter = {
+      _id: rideId,
+      ...buildActiveRideFilter(),
+      cancelled: { $ne: true },
+      'settings.requireParticipationApproval': true,
+      [`participation.${expectedState}.userId`]: userId
+    };
+    Object.assign(filter, buildCapacityFilter(targetState));
+    const ride = await Ride.findOneAndUpdate(
+      filter,
+      [{ $set: buildParticipationUpdate(targetState, participantData) }],
+      { returnDocument: 'after', updatePipeline: true }
+    );
+    if (ride) {
+      return { status: 'changed', ride: this.mapRideToInterface(ride), previousState: expectedState };
+    }
+
+    const unchangedRide = await Ride.findById(rideId);
+    if (unchangedRide && isRideArchived(unchangedRide)) return { status: 'ride_archived' };
+    const stillPending = unchangedRide?.participation?.[expectedState]?.some(
+      participant => participant.userId === userId
+    );
+    const participantLimit = unchangedRide?.settings?.participantLimit ?? 0;
+    if (unchangedRide && !unchangedRide.cancelled
+      && unchangedRide.settings?.requireParticipationApproval === true
+      && stillPending && targetState === 'joined' && participantLimit > 0
+      && (unchangedRide.participation?.joined?.length || 0) >= participantLimit) {
+      return {
+        status: 'participant_limit_reached',
+        ride: this.mapRideToInterface(unchangedRide),
+        previousState: expectedState
+      };
+    }
+    return null;
+  }
+
+  /** Conditionally select a group against the current stored state.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setPaceGroup(rideId, userId, group) {
+    if (!PACE_GROUP_NAMES.includes(group)) return { status: 'group_not_found' };
+    const ride = await Ride.findOneAndUpdate({
+      _id: rideId, ...buildActiveRideFilter(), cancelled: { $ne: true },
+      $expr: { $in: [{ $literal: group }, paceGroupNamesExpression()] },
+      $or: ['joined', 'thinking'].map(state => ({
+        [`participation.${state}`]: { $elemMatch: { userId, paceGroup: { $ne: group } } }
+      }))
+    }, [buildPaceGroupSelection(userId, group)], { returnDocument: 'after', updatePipeline: true });
+    if (ride) return { status: 'changed', ride: this.mapRideToInterface(ride) };
+    const current = await this.getRide(rideId);
+    if (!current) return { status: 'ride_not_found' };
+    if (isRideArchived(current)) return { status: 'ride_archived' };
+    if (current.cancelled) return { status: 'ride_cancelled' };
+    if (!getPaceGroups(current).includes(group)) return { status: 'group_not_found' };
+    const person = ['joined', 'thinking'].flatMap(state => current.participation?.[state] || [])
+      .find(participant => participant.userId === userId);
+    return { status: person?.paceGroup === group ? 'already_in_group' : person ? 'ride_changed' : 'not_participating', ride: current };
+  }
+
+  /** Select a start point using current participation and ride contents.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setStartPoint(rideId, userId, group) {
+    if (!START_POINT_NAMES.includes(group)) return { status: 'group_not_found' };
+    const ride = await Ride.findOneAndUpdate({
+      _id: rideId, ...buildActiveRideFilter(), cancelled: { $ne: true },
+      $expr: { $in: [{ $literal: group }, startPointNamesExpression()] },
+      $or: ['joined', 'thinking'].map(state => ({
+        [`participation.${state}`]: { $elemMatch: { userId, startPoint: { $ne: group } } }
+      }))
+    }, [buildStartPointSelection(userId, group)], { returnDocument: 'after', updatePipeline: true });
+    if (ride) return { status: 'changed', ride: this.mapRideToInterface(ride) };
+    const current = await this.getRide(rideId);
+    if (!current) return { status: 'ride_not_found' };
+    if (isRideArchived(current)) return { status: 'ride_archived' };
+    if (current.cancelled) return { status: 'ride_cancelled' };
+    if (!getStartPoints(current).includes(group)) return { status: 'group_not_found' };
+    const person = ['joined', 'thinking'].flatMap(state => current.participation?.[state] || [])
+      .find(participant => participant.userId === userId);
+    return { status: person?.startPoint === group ? 'already_in_group' : person ? 'ride_changed' : 'not_participating', ride: current };
   }
 
   async getParticipation(rideId, userId) {
@@ -355,24 +600,37 @@ export class MongoDBStorage extends StorageInterface {
     }
   }
 
-  async upsertUser(userData) {
-    const existingUser = await User.findOne({ userId: userData.userId });
-    const now = new Date();
-    const nextUser = existingUser || new User({
-      userId: userData.userId,
-      createdAt: now
-    });
-
-    nextUser.username = userData.username ?? nextUser.username ?? '';
-    nextUser.firstName = userData.firstName ?? nextUser.firstName ?? '';
-    nextUser.lastName = userData.lastName ?? nextUser.lastName ?? '';
-    nextUser.settings = userData.settings !== undefined
-      ? { ...(nextUser.settings || {}), ...userData.settings }
-      : nextUser.settings;
-    nextUser.updatedAt = now;
-
-    await nextUser.save();
-    return this.mapUserToInterface(nextUser);
+  /** Patch profile and settings atomically; initialize defaults only if absent.
+   * @param {Object} userData
+   * @param {{initializeRideDefaults?: Object}} options
+   * @returns {Promise<Object>}
+   */
+  async upsertUser(userData, { initializeRideDefaults } = {}) {
+    const fields = { updatedAt: new Date() };
+    for (const key of ['username', 'firstName', 'lastName']) {
+      if (userData[key] != null) fields[key] = userData[key];
+    }
+    for (const [key, value] of Object.entries(userData.settings || {})) {
+      if (key === 'rideDefaults') {
+        for (const [name, setting] of Object.entries(value || {})) fields[`settings.rideDefaults.${name}`] = setting;
+      } else {
+        fields[`settings.${key}`] = value;
+      }
+    }
+    let user = await User.findOneAndUpdate(
+      { userId: userData.userId },
+      { $set: fields, $setOnInsert: { userId: userData.userId, createdAt: new Date() } },
+      { upsert: true, returnDocument: 'after', runValidators: true }
+    );
+    if (initializeRideDefaults) {
+      await User.updateOne(
+        { userId: userData.userId, 'settings.rideDefaults': { $exists: false } },
+        { $set: { 'settings.rideDefaults': initializeRideDefaults } },
+        { runValidators: true }
+      );
+      user = await User.findOne({ userId: userData.userId });
+    }
+    return this.mapUserToInterface(user);
   }
 
   mapRideToInterface(ride) {
@@ -386,16 +644,21 @@ export class MongoDBStorage extends StorageInterface {
       category: normalizeCategory(rideObj.category || DEFAULT_CATEGORY),
       date: rideObj.date,
       messages: rideObj.messages || [],
+      applicationMessages: rideObj.applicationMessages || [],
       routes: getRideRoutes(rideObj),
       routeLink: rideObj.routeLink,
       meetingPoint: rideObj.meetingPoint,
       meetingPointHtml: rideObj.meetingPointHtml,
+      meetingPoints: rideObj.meetingPoints,
       distance: rideObj.distance,
       duration: rideObj.duration,
+      speedGroups: rideObj.speedGroups,
+      cruisingSpeedGroups: rideObj.cruisingSpeedGroups,
       speedMin: rideObj.speedMin,
       speedMax: rideObj.speedMax,
       cruisingSpeedMin: rideObj.cruisingSpeedMin,
       cruisingSpeedMax: rideObj.cruisingSpeedMax,
+      chat: rideObj.chat,
       additionalInfo: rideObj.additionalInfo,
       additionalInfoHtml: rideObj.additionalInfoHtml,
       settings: rideObj.settings,
@@ -414,21 +677,27 @@ export class MongoDBStorage extends StorageInterface {
           username: p.username,
           firstName: p.firstName || '',
           lastName: p.lastName || '',
-          createdAt: p.createdAt
+          createdAt: p.createdAt,
+          ...(p.paceGroup ? { paceGroup: p.paceGroup } : {}),
+          ...(p.startPoint ? { startPoint: p.startPoint } : {})
         })),
         thinking: (rideObj.participation?.thinking || []).map(p => ({
           userId: p.userId,
           username: p.username,
           firstName: p.firstName || '',
           lastName: p.lastName || '',
-          createdAt: p.createdAt
+          createdAt: p.createdAt,
+          ...(p.paceGroup ? { paceGroup: p.paceGroup } : {}),
+          ...(p.startPoint ? { startPoint: p.startPoint } : {})
         })),
         skipped: (rideObj.participation?.skipped || []).map(p => ({
           userId: p.userId,
           username: p.username,
           firstName: p.firstName || '',
           lastName: p.lastName || '',
-          createdAt: p.createdAt
+          createdAt: p.createdAt,
+          ...(p.paceGroup ? { paceGroup: p.paceGroup } : {}),
+          ...(p.startPoint ? { startPoint: p.startPoint } : {})
         }))
       },
       messages: (rideObj.messages || []).map(msg => ({

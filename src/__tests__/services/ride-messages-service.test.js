@@ -5,6 +5,86 @@
 import { jest } from '@jest/globals';
 import { RideMessagesService } from '../../services/RideMessagesService.js';
 import { t } from '../../i18n/index.js';
+import { MemoryStorage } from '../../storage/memory.js';
+import { RideService } from '../../services/RideService.js';
+
+it('retries a tracked announcement after permissions are restored while other chats keep updating', async () => {
+  const service = new RideService(new MemoryStorage());
+  const tracked = [{ chatId: -100123, messageId: 1 }, { chatId: 2, messageId: 3 }];
+  const ride = await service.createRide({ title: 'Ride', date: new Date('2099-01-01'), createdBy: 1, messages: tracked });
+  const messages = new RideMessagesService(service, {
+    formatRideWithKeyboard: () => ({ message: 'Ride', keyboard: {} })
+  });
+  const api = { editMessageText: jest.fn()
+    .mockRejectedValueOnce({ description: 'Bad Request: not enough rights to send the rich message to the chat' })
+    .mockResolvedValue({}) };
+  const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    expect(await messages.updateRideMessages(ride, { api })).toMatchObject({
+      success: false, updatedCount: 1, failedCount: 1, removedCount: 0
+    });
+    expect((await service.getRide(ride.id)).messages).toEqual(tracked);
+    api.editMessageText.mockClear();
+    expect(await messages.updateRideMessages(ride, { api })).toMatchObject({
+      success: true, updatedCount: 2, removedCount: 0
+    });
+    expect(api.editMessageText.mock.calls.map(([chatId, messageId]) => ({ chatId, messageId }))).toEqual(tracked);
+  } finally {
+    warning.mockRestore();
+  }
+});
+
+it('keeps new publications tracked when another announcement is unshared concurrently', async () => {
+  const service = new RideService(new MemoryStorage());
+  const removedMessage = { chatId: -100123, messageId: 1 };
+  const ride = await service.createRide({
+    title: 'Ride', date: new Date('2099-01-01'), createdBy: 1, messages: [removedMessage]
+  });
+  const messages = new RideMessagesService(service, {
+    formatRideWithKeyboard: () => ({ message: 'Ride', keyboard: {} })
+  });
+  const ctx = {
+    lang: 'en', api: { sendRichMessage: jest.fn()
+      .mockResolvedValueOnce({ message_id: 2 }).mockResolvedValueOnce({ message_id: 3 }),
+    deleteMessage: jest.fn().mockResolvedValue(true) }
+  };
+  await Promise.all([
+    messages.unshareRideMessages(ride, ctx.api, [removedMessage]),
+    messages.createRideMessageInTarget(ride, ctx, { chatId: -100123, publishedBy: 1 }),
+    messages.createRideMessageInTarget(ride, ctx, { chatId: -100123, publishedBy: 1 })
+  ]);
+  expect((await service.getRide(ride.id)).messages.map(message => message.messageId).sort()).toEqual([2, 3]);
+});
+
+it('continues queued announcement refreshes after a failed read', async () => {
+  const service = new RideService(new MemoryStorage());
+  const ride = await service.createRide({ title: 'Ride', date: new Date('2099-01-01'), createdBy: 1,
+    messages: [{ chatId: 1, messageId: 2 }] });
+  const formatter = { formatRideWithKeyboard: jest.fn().mockReturnValue({ message: 'Ride', keyboard: {} }) };
+  const messages = new RideMessagesService(service, formatter);
+  const ctx = { api: { editMessageText: jest.fn().mockResolvedValue({}) } };
+  jest.spyOn(service, 'getRide').mockRejectedValueOnce(new Error('Storage unavailable'));
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const results = await Promise.all([messages.updateRideMessages(ride, ctx), messages.updateRideMessages(ride, ctx)]);
+    expect(results[0]).toMatchObject({ success: false, updatedCount: 0 });
+    expect(results[1]).toMatchObject({ success: true, updatedCount: 1 });
+    expect(messages.rideUpdates.size).toBe(0);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it('does not edit announcements from a stale snapshot after the ride is deleted', async () => {
+  const service = new RideService(new MemoryStorage());
+  const ride = await service.createRide({ title: 'Ride', date: new Date('2099-01-01'), createdBy: 1,
+    messages: [{ chatId: 1, messageId: 2 }] });
+  const messages = new RideMessagesService(service, { formatRideWithKeyboard: jest.fn() });
+  const ctx = { api: { editMessageText: jest.fn() } };
+  await service.deleteRide(ride.id);
+  expect(await messages.updateRideMessages(ride, ctx)).toEqual({ success: true, updatedCount: 0, removedCount: 0 });
+  expect(ctx.api.editMessageText).not.toHaveBeenCalled();
+});
 
 describe('RideMessagesService', () => {
   let rideMessagesService;
@@ -15,7 +95,9 @@ describe('RideMessagesService', () => {
   beforeEach(() => {
     // Create mock ride service for extended tests
     mockRideService = {
-      updateRide: jest.fn()
+      getRide: jest.fn(),
+      addRideMessage: jest.fn(),
+      removeRideMessages: jest.fn()
     };
 
     // Create service instance
@@ -33,6 +115,18 @@ describe('RideMessagesService', () => {
   });
 
   describe('extractRideId', () => {
+    it('should extract a ride ID from a forwarded announcement replied to by a command', () => {
+      const result = rideMessagesService.extractRideId({
+        text: '/unshareride',
+        reply_to_message: {
+          text: '🎫 #Ride #forwarded123',
+          forward_origin: { type: 'channel', chat: { id: -100 }, message_id: 42 }
+        }
+      });
+
+      expect(result).toEqual({ rideId: 'forwarded123', error: null });
+    });
+
     // Test for extracting ride ID from command line with optional # symbol
     it('should extract ride ID from command line with optional # symbol', () => {
       // Test without #
@@ -258,6 +352,32 @@ describe('RideMessagesService', () => {
     });
   });
 
+  describe('unshareRideMessages', () => {
+    it('removes deleted and missing messages from tracking but retains failures', async () => {
+      const messages = [
+        { chatId: -1, messageId: 1 },
+        { chatId: -1, messageId: 2 },
+        { chatId: -1, messageId: 3 }
+      ];
+      const ride = { id: 'ride1', messages };
+      const api = {
+        deleteMessage: jest.fn()
+          .mockResolvedValueOnce({})
+          .mockRejectedValueOnce({ description: 'Bad Request: message to delete not found' })
+          .mockRejectedValueOnce({ description: 'Forbidden: not enough rights' })
+      };
+      mockRideService.removeRideMessages.mockResolvedValue({ ...ride, messages: [messages[2]] });
+
+      const result = await rideMessagesService.unshareRideMessages(ride, api, messages);
+
+      expect(result).toEqual({ deletedCount: 1, unavailableCount: 1, failedCount: 1 });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride1', [
+        { chatId: -1, messageId: 1 },
+        { chatId: -1, messageId: 2 }
+      ]);
+    });
+  });
+
   describe('createRideMessage', () => {
     it('publishes a rich ride message to an explicit chat and topic', async () => {
       const ride = {
@@ -278,7 +398,7 @@ describe('RideMessagesService', () => {
         message: '<h3>Morning Ride</h3>',
         keyboard: { inline_keyboard: [] }
       });
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.addRideMessage.mockImplementation(async (id, message) => ({ ...ride, messages: [...ride.messages, message] }));
 
       await rideMessagesService.createRideMessageInTarget(ride, ctx, {
         chatId: -100123,
@@ -296,8 +416,7 @@ describe('RideMessagesService', () => {
           reply_markup: { inline_keyboard: [] }
         })
       );
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [expect.objectContaining({
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', expect.objectContaining({
           chatId: -100123,
           messageId: 67890,
           messageThreadId: 77,
@@ -305,8 +424,7 @@ describe('RideMessagesService', () => {
           publishedBy: 42,
           publishedAt: expect.any(Date),
           isForCreator: false
-        })]
-      });
+        }));
     });
 
     it.each([
@@ -340,7 +458,7 @@ describe('RideMessagesService', () => {
         message: '<h3>Morning Ride</h3>',
         keyboard: { inline_keyboard: [] }
       });
-      mockRideService.updateRide.mockResolvedValue(mockRide);
+      mockRideService.addRideMessage.mockResolvedValue(mockRide);
 
       await rideMessagesService.createRideMessage(mockRide, mockCtx);
 
@@ -349,9 +467,7 @@ describe('RideMessagesService', () => {
         '<img src="https://static.ridebot.valera.ws/ridebot/ride-announcement-teaser-road-color.jpg"/>\n<h3>Morning Ride</h3>'
       );
       expect(richMessage.media).toBeUndefined();
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [expect.not.objectContaining({ teaserFileId: expect.anything() })]
-      });
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', expect.not.objectContaining({ teaserFileId: expect.anything() }));
     });
 
     it('should create and send a ride message successfully', async () => {
@@ -375,7 +491,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue({
+      mockRideService.addRideMessage.mockResolvedValue({
         ...mockRide,
         messages: [{ chatId: 12345, messageId: 67890, language: 'en', isForCreator: false }]
       });
@@ -394,9 +510,7 @@ describe('RideMessagesService', () => {
       }), {
         reply_markup: { inline_keyboard: [] }
       });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [{ chatId: 12345, messageId: 67890, language: 'en', isForCreator: false }]
-      });
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', { chatId: 12345, messageId: 67890, language: 'en', isForCreator: false });
       expect(result.sentMessage).toEqual({ message_id: 67890 });
       expect(result.updatedRide.messages).toHaveLength(1);
     });
@@ -422,7 +536,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue({
+      mockRideService.addRideMessage.mockResolvedValue({
         ...mockRide,
         messages: [{ chatId: 12345, messageId: 67890, messageThreadId: 999, language: 'en', isForCreator: false }]
       });
@@ -437,9 +551,7 @@ describe('RideMessagesService', () => {
         reply_markup: { inline_keyboard: [] },
         message_thread_id: 999
       });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [{ chatId: 12345, messageId: 67890, messageThreadId: 999, language: 'en', isForCreator: false }]
-      });
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', { chatId: 12345, messageId: 67890, messageThreadId: 999, language: 'en', isForCreator: false });
       expect(result.updatedRide.messages[0].messageThreadId).toBe(999);
     });
 
@@ -463,7 +575,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue({
+      mockRideService.addRideMessage.mockResolvedValue({
         ...mockRide,
         messages: [{ chatId: 12345, messageId: 67890, messageThreadId: 777, language: 'en', isForCreator: false }]
       });
@@ -502,7 +614,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue({
+      mockRideService.addRideMessage.mockResolvedValue({
         ...mockRide,
         messages: [
           { chatId: 11111, messageId: 22222 },
@@ -514,12 +626,7 @@ describe('RideMessagesService', () => {
       const result = await rideMessagesService.createRideMessage(mockRide, mockCtx);
 
       // Verify
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [
-          { chatId: 11111, messageId: 22222 },
-          { chatId: 12345, messageId: 67890, language: 'en', isForCreator: false }
-        ]
-      });
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', { chatId: 12345, messageId: 67890, language: 'en', isForCreator: false });
       expect(result.updatedRide.messages).toHaveLength(2);
     });
 
@@ -556,7 +663,7 @@ describe('RideMessagesService', () => {
       );
       
       // Verify no partial state - updateRide should not have been called
-      expect(mockRideService.updateRide).not.toHaveBeenCalled();
+      expect(mockRideService.addRideMessage).not.toHaveBeenCalled();
 
       consoleErrorSpy.mockRestore();
     });
@@ -582,7 +689,7 @@ describe('RideMessagesService', () => {
       });
 
       const dbError = new Error('Database error');
-      mockRideService.updateRide.mockRejectedValue(dbError);
+      mockRideService.addRideMessage.mockRejectedValue(dbError);
 
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -625,7 +732,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue(mockRide);
+      mockRideService.addRideMessage.mockResolvedValue(mockRide);
 
       // Execute
       await rideMessagesService.createRideMessage(mockRide, mockCtx);
@@ -660,7 +767,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue(mockRide);
+      mockRideService.addRideMessage.mockResolvedValue(mockRide);
 
       // Execute
       await rideMessagesService.createRideMessage(mockRide, mockCtx);
@@ -671,9 +778,7 @@ describe('RideMessagesService', () => {
         { joined: [], thinking: [], skipped: [] },
         { isForCreator: true, lang: 'ru' }
       );
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [{ chatId: 456, messageId: 789, language: 'ru', isForCreator: true }]
-      });
+      expect(mockRideService.addRideMessage).toHaveBeenCalledWith('ride123', { chatId: 456, messageId: 789, language: 'ru', isForCreator: true });
     });
 
     it('should not include share line for non-creator', async () => {
@@ -698,7 +803,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue(mockRide);
+      mockRideService.addRideMessage.mockResolvedValue(mockRide);
 
       // Execute
       await rideMessagesService.createRideMessage(mockRide, mockCtx);
@@ -733,7 +838,7 @@ describe('RideMessagesService', () => {
         parseMode: 'HTML'
       });
 
-      mockRideService.updateRide.mockResolvedValue(mockRide);
+      mockRideService.addRideMessage.mockResolvedValue(mockRide);
 
       // Execute
       await rideMessagesService.createRideMessage(mockRide, mockCtx);
@@ -765,7 +870,7 @@ describe('RideMessagesService', () => {
 
       expect(result).toEqual({ success: true, cleanupNeeded: false, removedCount: 0, updatedRide: ride });
       expect(ctx.api.deleteMessage).not.toHaveBeenCalled();
-      expect(mockRideService.updateRide).not.toHaveBeenCalled();
+      expect(mockRideService.removeRideMessages).not.toHaveBeenCalled();
     });
 
     it('deletes the oldest exact scoped message and persists its removal', async () => {
@@ -779,18 +884,15 @@ describe('RideMessagesService', () => {
         ]
       };
       const ctx = createCtx();
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.removeRideMessages.mockImplementation(async (id, removed) => {
+        ride.messages = ride.messages.filter(message => !removed.some(item => item.chatId === message.chatId && item.messageId === message.messageId));
+        return { ...ride };
+      });
 
       const result = await rideMessagesService.cleanupRideMessagesForScope(ride, ctx, 100, null, 2);
 
       expect(ctx.api.deleteMessage).toHaveBeenCalledWith(100, 1);
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [
-          { chatId: 100, messageId: 2, messageThreadId: null },
-          { chatId: 100, messageId: 3, messageThreadId: 9 },
-          { chatId: 200, messageId: 4 }
-        ]
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', [{ chatId: 100, messageId: 1 }]);
       expect(result.success).toBe(true);
       expect(result.removedCount).toBe(1);
     });
@@ -805,7 +907,10 @@ describe('RideMessagesService', () => {
         ]
       };
       const ctx = createCtx();
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.removeRideMessages.mockImplementation(async (id, removed) => {
+        ride.messages = ride.messages.filter(message => !removed.some(item => item.chatId === message.chatId && item.messageId === message.messageId));
+        return { ...ride };
+      });
 
       const result = await rideMessagesService.cleanupRideMessagesForScope(ride, ctx, 100, 8, 2);
 
@@ -822,7 +927,10 @@ describe('RideMessagesService', () => {
         messages: [1, 2, 3, 4].map(messageId => ({ chatId: 100, messageId }))
       };
       const ctx = createCtx();
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.removeRideMessages.mockImplementation(async (id, removed) => {
+        ride.messages = ride.messages.filter(message => !removed.some(item => item.chatId === message.chatId && item.messageId === message.messageId));
+        return { ...ride };
+      });
 
       const result = await rideMessagesService.cleanupRideMessagesForScope(ride, ctx, 100, null, 2);
 
@@ -836,7 +944,10 @@ describe('RideMessagesService', () => {
       const error = new Error('missing');
       error.description = 'Bad Request: message to delete not found';
       ctx.api.deleteMessage.mockRejectedValue(error);
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.removeRideMessages.mockImplementation(async (id, removed) => {
+        ride.messages = ride.messages.filter(message => !removed.some(item => item.chatId === message.chatId && item.messageId === message.messageId));
+        return { ...ride };
+      });
 
       const result = await rideMessagesService.cleanupRideMessagesForScope(ride, ctx, 100, null, 1);
 
@@ -853,7 +964,10 @@ describe('RideMessagesService', () => {
       ctx.api.deleteMessage
         .mockResolvedValueOnce(true)
         .mockRejectedValueOnce(Object.assign(new Error('forbidden'), { description: 'Forbidden: not enough rights' }));
-      mockRideService.updateRide.mockImplementation(async (id, patch) => ({ ...ride, ...patch }));
+      mockRideService.removeRideMessages.mockImplementation(async (id, removed) => {
+        ride.messages = ride.messages.filter(message => !removed.some(item => item.chatId === message.chatId && item.messageId === message.messageId));
+        return { ...ride };
+      });
 
       const result = await rideMessagesService.cleanupRideMessagesForScope(ride, ctx, 100, null, 2);
 
@@ -863,11 +977,16 @@ describe('RideMessagesService', () => {
         { chatId: 100, messageId: 2 },
         { chatId: 100, messageId: 3 }
       ]);
-      expect(mockRideService.updateRide).toHaveBeenCalledTimes(1);
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledTimes(1);
     });
   });
 
   describe('updateRideMessages', () => {
+    async function refreshStoredRide(ride, ctx) {
+      mockRideService.getRide.mockResolvedValue(ride);
+      return rideMessagesService.updateRideMessages(ride, ctx);
+    }
+
     it('should keep the HTTPS teaser when updating an announcement', async () => {
       const mockRide = {
         id: 'ride123',
@@ -887,7 +1006,7 @@ describe('RideMessagesService', () => {
         keyboard: { inline_keyboard: [] }
       });
 
-      await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      await refreshStoredRide(mockRide, mockCtx);
 
       expect(mockCtx.api.editMessageText).toHaveBeenCalledWith(
         12345,
@@ -913,7 +1032,7 @@ describe('RideMessagesService', () => {
       };
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 0, removedCount: 0 });
@@ -943,7 +1062,7 @@ describe('RideMessagesService', () => {
       });
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(mockCtx.api.editMessageText).toHaveBeenCalledWith(
@@ -987,7 +1106,7 @@ describe('RideMessagesService', () => {
       });
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(mockCtx.api.editMessageText).toHaveBeenCalledTimes(3);
@@ -1026,7 +1145,7 @@ describe('RideMessagesService', () => {
           parseMode: 'HTML'
         });
 
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       expect(mockMessageFormatter.formatRideWithKeyboard).toHaveBeenNthCalledWith(
         1,
@@ -1080,7 +1199,7 @@ describe('RideMessagesService', () => {
       });
 
       // Execute
-      await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(mockCtx.api.editMessageText).toHaveBeenCalledWith(
@@ -1124,13 +1243,11 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 1, removedCount: 1 });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [{ chatId: 11111, messageId: 22222, language: 'en', isForCreator: false }]
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', expect.arrayContaining([expect.objectContaining({ chatId: mockRide.messages[mockRide.messages.length - 1].chatId, messageId: mockRide.messages[mockRide.messages.length - 1].messageId })]));
 
       consoleWarnSpy.mockRestore();
     });
@@ -1162,13 +1279,11 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 0, removedCount: 1 });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: []
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', expect.arrayContaining([expect.objectContaining({ chatId: mockRide.messages[mockRide.messages.length - 1].chatId, messageId: mockRide.messages[mockRide.messages.length - 1].messageId })]));
 
       consoleWarnSpy.mockRestore();
     });
@@ -1200,13 +1315,11 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 0, removedCount: 1 });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: []
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', expect.arrayContaining([expect.objectContaining({ chatId: mockRide.messages[mockRide.messages.length - 1].chatId, messageId: mockRide.messages[mockRide.messages.length - 1].messageId })]));
 
       consoleWarnSpy.mockRestore();
     });
@@ -1243,21 +1356,21 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 2, removedCount: 1 });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [
-          { chatId: 11111, messageId: 22222, language: 'en', isForCreator: false },
-          { chatId: 55555, messageId: 66666, language: 'en', isForCreator: false }
-        ]
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', expect.arrayContaining([expect.objectContaining({ chatId: mockRide.messages[1].chatId, messageId: mockRide.messages[1].messageId })]));
 
       consoleWarnSpy.mockRestore();
     });
 
-    it('should not remove messages on non-recoverable errors', async () => {
+    it.each([
+      'Network timeout',
+      'Too Many Requests: retry after 10',
+      'Forbidden: not enough rights',
+      'Bad Request: not enough rights to send the rich message to the chat'
+    ])('retains tracking and reports failed propagation (%s)', async description => {
       // Setup
       const mockRide = {
         id: 'ride123',
@@ -1270,7 +1383,7 @@ describe('RideMessagesService', () => {
       const mockCtx = {
         api: {
           editMessageText: jest.fn().mockRejectedValue({
-            description: 'Network timeout'
+            description
           })
         }
       };
@@ -1284,11 +1397,11 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
-      // Verify - message should not be removed for network errors
-      expect(result).toEqual({ success: true, updatedCount: 0, removedCount: 0 });
-      expect(mockRideService.updateRide).not.toHaveBeenCalled();
+      // Recoverable errors, including permissions that may be restored, retain tracking.
+      expect(result).toEqual({ success: false, updatedCount: 0, removedCount: 0, failedCount: 1, error: description });
+      expect(mockRideService.removeRideMessages).not.toHaveBeenCalled();
 
       consoleWarnSpy.mockRestore();
     });
@@ -1316,7 +1429,7 @@ describe('RideMessagesService', () => {
       const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({
@@ -1360,15 +1473,11 @@ describe('RideMessagesService', () => {
       const consoleWarnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify - only the failed message with thread ID is removed
       expect(result).toEqual({ success: true, updatedCount: 1, removedCount: 1 });
-      expect(mockRideService.updateRide).toHaveBeenCalledWith('ride123', {
-        messages: [
-          { chatId: 11111, messageId: 22222, messageThreadId: 888, language: 'en', isForCreator: false }
-        ]
-      });
+      expect(mockRideService.removeRideMessages).toHaveBeenCalledWith('ride123', expect.arrayContaining([expect.objectContaining({ chatId: mockRide.messages[mockRide.messages.length - 1].chatId, messageId: mockRide.messages[mockRide.messages.length - 1].messageId })]));
 
       consoleWarnSpy.mockRestore();
     });
@@ -1388,7 +1497,7 @@ describe('RideMessagesService', () => {
       };
 
       // Execute
-      const result = await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      const result = await refreshStoredRide(mockRide, mockCtx);
 
       // Verify
       expect(result).toEqual({ success: true, updatedCount: 0, removedCount: 0 });
@@ -1422,7 +1531,7 @@ describe('RideMessagesService', () => {
       });
 
       // Execute
-      await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      await refreshStoredRide(mockRide, mockCtx);
 
       expect(mockMessageFormatter.formatRideWithKeyboard).toHaveBeenCalledWith(
         mockRide,
@@ -1458,7 +1567,7 @@ describe('RideMessagesService', () => {
       });
 
       // Execute
-      await rideMessagesService.updateRideMessages(mockRide, mockCtx);
+      await refreshStoredRide(mockRide, mockCtx);
 
       // Verify - should pass isForCreator: false
       expect(mockMessageFormatter.formatRideWithKeyboard).toHaveBeenCalledWith(

@@ -9,7 +9,7 @@ describe('MemoryStorage', () => {
   let storage;
   const testRide = {
     title: 'Test Ride',
-    date: new Date('2024-03-15T15:00:00Z'),
+    date: new Date('2099-03-15T15:00:00Z'),
     messages: [{ chatId: 123456, messageId: 789012 }],
     createdBy: 789,
     meetingPoint: 'Test Location',
@@ -23,7 +23,7 @@ describe('MemoryStorage', () => {
   
   const testRideWithMessages = {
     title: 'Test Ride with Messages',
-    date: new Date('2024-03-15T15:00:00Z'),
+    date: new Date('2099-03-15T15:00:00Z'),
     messages: [{ chatId: 123456, messageId: 789012 }],
     createdBy: 789,
     meetingPoint: 'Test Location',
@@ -37,6 +37,18 @@ describe('MemoryStorage', () => {
 
   beforeEach(() => {
     storage = new MemoryStorage();
+  });
+
+  it('preserves concurrent announcement additions and removals', async () => {
+    const ride = await storage.createRide(testRide);
+    const first = { chatId: -100123, messageId: 1 };
+    const second = { chatId: -100123, messageId: 2 };
+    await Promise.all([
+      storage.addRideMessage(ride.id, first),
+      storage.addRideMessage(ride.id, second),
+      storage.removeRideMessages(ride.id, testRide.messages)
+    ]);
+    expect((await storage.getRide(ride.id)).messages).toEqual([first, second]);
   });
 
   describe('ID Generation', () => {
@@ -133,6 +145,83 @@ describe('MemoryStorage', () => {
       expect(ride.settings).toEqual({
         notifyParticipation: false
       });
+    });
+
+    it('rejects a join at capacity without removing the previous state', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { participantLimit: 1 }
+      });
+      await storage.setParticipation(ride.id, 'joined', { userId: 1, username: 'first' });
+      await storage.setParticipation(ride.id, 'thinking', { userId: 2, username: 'second' });
+
+      const result = await storage.setParticipation(
+        ride.id,
+        'joined',
+        { userId: 2, username: 'second' }
+      );
+
+      expect(result.status).toBe('participant_limit_reached');
+      const persisted = await storage.getRide(ride.id);
+      expect(persisted.participation.joined.map(({ userId }) => userId)).toEqual([1]);
+      expect(persisted.participation.thinking.map(({ userId }) => userId)).toEqual([2]);
+    });
+
+    it('allows at most one concurrent request for the last place', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { participantLimit: 1 }
+      });
+
+      const results = await Promise.all([
+        storage.setParticipation(ride.id, 'joined', { userId: 1, username: 'first' }),
+        storage.setParticipation(ride.id, 'joined', { userId: 2, username: 'second' })
+      ]);
+
+      expect(results.filter(({ status }) => status === 'changed')).toHaveLength(1);
+      expect(results.filter(({ status }) => status === 'participant_limit_reached')).toHaveLength(1);
+      expect((await storage.getRide(ride.id)).participation.joined).toHaveLength(1);
+    });
+
+    it('keeps a moderated application pending when the ride is full', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { requireParticipationApproval: true, participantLimit: 1 }
+      });
+      await storage.setParticipation(ride.id, 'joined', { userId: 1, username: 'first' });
+      await storage.setParticipation(ride.id, 'thinking', { userId: 2, username: 'applicant' });
+
+      const result = await storage.setParticipationIfCurrent(
+        ride.id,
+        2,
+        'thinking',
+        'joined',
+        { userId: 2, username: 'applicant' }
+      );
+
+      expect(result.status).toBe('participant_limit_reached');
+      const persisted = await storage.getRide(ride.id);
+      expect(persisted.participation.thinking.map(({ userId }) => userId)).toEqual([2]);
+    });
+
+    it('removes only selected ride messages from the current stored value', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        messages: [
+          { chatId: -1, messageId: 1 },
+          { chatId: -1, messageId: 2 }
+        ]
+      });
+      await storage.updateRide(ride.id, {
+        messages: [...ride.messages, { chatId: -2, messageId: 3 }]
+      });
+
+      const updated = await storage.removeRideMessages(ride.id, [{ chatId: -1, messageId: 1 }]);
+
+      expect(updated.messages).toEqual([
+        expect.objectContaining({ chatId: -1, messageId: 2 }),
+        expect.objectContaining({ chatId: -2, messageId: 3 })
+      ]);
     });
   });
 
@@ -413,6 +502,69 @@ describe('MemoryStorage', () => {
       expect(found.id).toBe(ride.id);
       expect(found.metadata.stravaId).toBe(stravaId);
       expect(found.createdBy).toBe(createdBy);
+    });
+  });
+
+  describe('moderated participation compare-and-set', () => {
+    it('refuses a participation write after the approval mode changes', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { requireParticipationApproval: false }
+      });
+      await storage.updateRide(ride.id, { settings: { requireParticipationApproval: true } });
+
+      const result = await storage.setParticipationForRideMode(
+        ride.id,
+        'joined',
+        { userId: 123, username: 'rider' },
+        false,
+        null
+      );
+
+      expect(result).toBeNull();
+      await expect(storage.getParticipation(ride.id, 123)).resolves.toBeNull();
+    });
+
+    it('refuses a pending decision after moderation is disabled', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { requireParticipationApproval: true }
+      });
+      const profile = { userId: 123, username: 'rider' };
+      await storage.setParticipation(ride.id, 'thinking', profile);
+      await storage.updateRide(ride.id, { settings: { requireParticipationApproval: false } });
+
+      const result = await storage.setParticipationIfCurrent(
+        ride.id,
+        profile.userId,
+        'thinking',
+        'joined',
+        profile
+      );
+
+      expect(result).toBeNull();
+      await expect(storage.getParticipation(ride.id, profile.userId)).resolves.toBe('thinking');
+    });
+
+    it('refuses an apply transition when the participation state changed after policy evaluation', async () => {
+      const ride = await storage.createRide({
+        ...testRide,
+        settings: { requireParticipationApproval: true }
+      });
+      const profile = { userId: 123, username: 'rider' };
+      await storage.setParticipation(ride.id, 'joined', profile);
+      await storage.setParticipation(ride.id, 'skipped', profile);
+
+      const result = await storage.setParticipationForRideMode(
+        ride.id,
+        'joined',
+        profile,
+        true,
+        'joined'
+      );
+
+      expect(result).toBeNull();
+      await expect(storage.getParticipation(ride.id, profile.userId)).resolves.toBe('skipped');
     });
   });
 });

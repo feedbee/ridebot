@@ -12,12 +12,14 @@ import { StartCommandHandler } from '../commands/StartCommandHandler.js';
 import { NewRideCommandHandler } from '../commands/NewRideCommandHandler.js';
 import { UpdateRideCommandHandler } from '../commands/UpdateRideCommandHandler.js';
 import { CancelRideCommandHandler } from '../commands/CancelRideCommandHandler.js';
+import { DeclineParticipantCommandHandler } from '../commands/DeclineParticipantCommandHandler.js';
 import { DeleteRideCommandHandler } from '../commands/DeleteRideCommandHandler.js';
 import { ListRidesCommandHandler } from '../commands/ListRidesCommandHandler.js';
 import { PlannedRidesCommandHandler } from '../commands/PlannedRidesCommandHandler.js';
 import { ListParticipantsCommandHandler } from '../commands/ListParticipantsCommandHandler.js';
 import { DuplicateRideCommandHandler } from '../commands/DuplicateRideCommandHandler.js';
 import { ShareRideCommandHandler } from '../commands/ShareRideCommandHandler.js';
+import { UnshareRideCommandHandler } from '../commands/UnshareRideCommandHandler.js';
 import { PublishRideCommandHandler } from '../commands/PublishRideCommandHandler.js';
 import { ResumeRideCommandHandler } from '../commands/ResumeRideCommandHandler.js';
 import { RideSettingsCommandHandler } from '../commands/RideSettingsCommandHandler.js';
@@ -27,6 +29,7 @@ import { GroupCommandHandler } from '../commands/GroupCommandHandler.js';
 import { GroupManagementService } from '../services/GroupManagementService.js';
 import { AiRideCommandHandler } from '../commands/AiRideCommandHandler.js';
 import { AiRideService } from '../services/AiRideService.js';
+import { createAiProvider } from '../ai/createAiProvider.js';
 import { FromStravaCommandHandler } from '../commands/FromStravaCommandHandler.js';
 import { replaceBotUsername } from '../utils/botUtils.js';
 import { t } from '../i18n/index.js';
@@ -53,9 +56,9 @@ export class Bot {
     const rideService = new RideService(storage, settingsService);
     const messageFormatter = new MessageFormatter();
     const rideMessagesService = new RideMessagesService(rideService, messageFormatter);
-    const notificationService = new NotificationService(settingsService);
+    const notificationService = new NotificationService(settingsService, storage);
     this.wizard = new RideWizard(storage, rideService, messageFormatter, rideMessagesService);
-    const aiRideService = new AiRideService();
+    const aiRideService = new AiRideService(createAiProvider(config.aiRide));
     this.aiRideHandler = new AiRideCommandHandler(rideService, messageFormatter, rideMessagesService, aiRideService);
     this.fromStravaHandler = new FromStravaCommandHandler(rideService, messageFormatter, rideMessagesService, storage);
     this.botConfig = this.getBotConfig(
@@ -103,8 +106,10 @@ export class Bot {
     const rideSettingsHandler = new RideSettingsCommandHandler(rideService, messageFormatter, rideMessagesService, settingsService);
     const groupManagementService = new GroupManagementService();
     const rideParticipationService = new RideParticipationService(rideService, notificationService, groupManagementService);
+    const declineParticipantHandler = new DeclineParticipantCommandHandler(rideService, messageFormatter, rideMessagesService, rideParticipationService);
     const participationHandler = new ParticipationHandlers(rideService, messageFormatter, rideMessagesService, rideParticipationService);
     const shareRideHandler = new ShareRideCommandHandler(rideService, messageFormatter, rideMessagesService);
+    const unshareRideHandler = new UnshareRideCommandHandler(rideService, messageFormatter, rideMessagesService);
     const publishRideHandler = new PublishRideCommandHandler(rideService, messageFormatter, rideMessagesService);
     const groupHandler = new GroupCommandHandler(rideService, messageFormatter, rideMessagesService, groupManagementService);
     
@@ -113,17 +118,29 @@ export class Bot {
         privateOnly: [
           { command: 'start', descriptionKey: 'bot.commandDescriptions.start', handler: (ctx) => startHandler.handle(ctx) },
           { command: 'help', descriptionKey: 'bot.commandDescriptions.help', handler: (ctx) => helpHandler.handle(ctx) },
-          { command: 'newride', descriptionKey: 'bot.commandDescriptions.newride', handler: (ctx) => newRideHandler.handle(ctx) },
-          { command: 'updateride', descriptionKey: 'bot.commandDescriptions.updateride', handler: (ctx) => updateRideHandler.handle(ctx) },
+          { command: 'newride', descriptionKey: 'bot.commandDescriptions.newride', handler: (ctx) => {
+            rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+            return newRideHandler.handle(ctx);
+          } },
+          { command: 'updateride', descriptionKey: 'bot.commandDescriptions.updateride', handler: (ctx) => {
+            rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+            return updateRideHandler.handle(ctx);
+          } },
           { command: 'cancelride', descriptionKey: 'bot.commandDescriptions.cancelride', handler: (ctx) => cancelRideHandler.handle(ctx) },
           { command: 'deleteride', descriptionKey: 'bot.commandDescriptions.deleteride', handler: (ctx) => deleteRideHandler.handle(ctx) },
           { command: 'listrides', descriptionKey: 'bot.commandDescriptions.listrides', handler: (ctx) => listRidesHandler.handle(ctx) },
           { command: 'planned', descriptionKey: 'bot.commandDescriptions.planned', handler: (ctx) => plannedRidesHandler.handle(ctx) },
           { command: 'listparticipants', descriptionKey: 'bot.commandDescriptions.listparticipants', handler: (ctx) => listParticipantsHandler.handle(ctx) },
-          { command: 'dupride', descriptionKey: 'bot.commandDescriptions.dupride', handler: (ctx) => duplicateRideHandler.handle(ctx) },
+          { command: 'dupride', descriptionKey: 'bot.commandDescriptions.dupride', handler: (ctx) => {
+            rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+            return duplicateRideHandler.handle(ctx);
+          } },
           { command: 'resumeride', descriptionKey: 'bot.commandDescriptions.resumeride', handler: (ctx) => resumeRideHandler.handle(ctx) },
           { command: 'settings', descriptionKey: 'bot.commandDescriptions.settings', handler: (ctx) => rideSettingsHandler.handle(ctx) },
-          { command: 'airide', descriptionKey: 'bot.commandDescriptions.airide', handler: (ctx) => this.aiRideHandler.handle(ctx) },
+          { command: 'airide', descriptionKey: 'bot.commandDescriptions.airide', handler: (ctx) => {
+            rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+            return this.aiRideHandler.handle(ctx);
+          } },
           { command: 'joinchat', descriptionKey: 'bot.commandDescriptions.joinchat', handler: (ctx) => groupHandler.handleJoinChat(ctx) },
           { command: 'fromstrava', descriptionKey: 'bot.commandDescriptions.fromstrava', handler: (ctx) => this.fromStravaHandler.handle(ctx) },
         ],
@@ -132,6 +149,8 @@ export class Bot {
           { command: 'detach', descriptionKey: 'bot.commandDescriptions.detach', handler: (ctx) => groupHandler.handleDetach(ctx) },
         ],
         mixed: [
+          { command: 'declineparticipant', descriptionKey: 'bot.commandDescriptions.declineparticipant', handler: (ctx) => declineParticipantHandler.handle(ctx) },
+          { command: 'unshareride', descriptionKey: 'bot.commandDescriptions.unshareride', handler: (ctx) => unshareRideHandler.handle(ctx) },
           { command: 'shareride', descriptionKey: 'bot.commandDescriptions.shareride', handler: async (ctx) => {
             // If no parameters provided in group chat, show a helpful message
             if (ctx.chat?.type !== 'private' && !ctx.match) {
@@ -147,31 +166,54 @@ export class Bot {
       },
       mainMenuActions: {
         buttons: (ctx) => startHandler.showButtons(ctx),
-        newride: (ctx) => newRideHandler.handleMainMenu(ctx),
+        newride: (ctx) => {
+          rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+          return newRideHandler.handleMainMenu(ctx);
+        },
         settings: (ctx) => rideSettingsHandler.handleMainMenu(ctx),
         help: (ctx) => helpHandler.handle(ctx)
       },
+      settingsTextInput: (ctx) => rideSettingsHandler.handleTextInput(ctx),
       callbacks: [
-        { pattern: /^main:newride$/, handler: (ctx) => newRideHandler.handleInlineMenu(ctx) },
-        { pattern: /^main:airide$/, handler: (ctx) => this.aiRideHandler.handleInlineMenu(ctx) },
+        { pattern: /^decline:(user|page):(\w+):(\d+)(?::(\d+))?$/, handler: (ctx) => declineParticipantHandler.handleCallback(ctx) },
+        { pattern: /^decline:(close|cancel):(\w+)$/, handler: (ctx) => declineParticipantHandler.handleCallback(ctx) },
+        { pattern: /^main:newride$/, handler: (ctx) => {
+          rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+          return newRideHandler.handleInlineMenu(ctx);
+        } },
+        { pattern: /^main:airide$/, handler: (ctx) => {
+          rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+          return this.aiRideHandler.handleInlineMenu(ctx);
+        } },
         { pattern: /^main:listrides$/, handler: (ctx) => listRidesHandler.handleInlineMenu(ctx) },
         { pattern: /^main:planned$/, handler: (ctx) => plannedRidesHandler.handleInlineMenu(ctx) },
         { pattern: /^main:settings$/, handler: (ctx) => rideSettingsHandler.handleInlineMenu(ctx) },
         { pattern: /^main:help$/, handler: (ctx) => helpHandler.handleInlineMenu(ctx) },
         { pattern: /^main:close$/, handler: (ctx) => startHandler.closeButtons(ctx) },
+        { pattern: /^startpoint:(\w+):(S[1-5])$/, handler: (ctx) => participationHandler.handleStartPoint(ctx) },
+        { pattern: /^pacegroup:(\w+):([A-E])$/, handler: (ctx) => participationHandler.handlePaceGroup(ctx) },
         { pattern: /^join:(\w+)$/, handler: (ctx) => participationHandler.handleJoinRide(ctx) },
+        { pattern: /^apply:(\w+)$/, handler: (ctx) => participationHandler.handleApply(ctx) },
         { pattern: /^thinking:(\w+)$/, handler: (ctx) => participationHandler.handleThinkingRide(ctx) },
         { pattern: /^skip:(\w+)$/, handler: (ctx) => participationHandler.handleSkipRide(ctx) },
+        { pattern: /^application:(accept|reject):(\w+):(\d+)$/, handler: (ctx) => participationHandler.handleApplicationDecision(ctx) },
         { pattern: /^calendar:menu:(\w+)$/, handler: (ctx) => calendarHandler.handleMenuCallback(ctx) },
         { pattern: /^calendar:ics:(\w+)$/, handler: (ctx) => calendarHandler.handleIcsCallback(ctx) },
         { pattern: /^calendar:close$/, handler: (ctx) => calendarHandler.handleCloseCallback(ctx) },
         { pattern: /^delete:(\w+):(\w+)(?::(message|callback))?$/, handler: (ctx) => deleteRideHandler.handleConfirmation(ctx) },
+        { pattern: /^u:(c|x):(\w+):(a|s|m)(?::(-?\d+))?(?::(-?\d+))?$/, handler: (ctx) => unshareRideHandler.handleConfirmation(ctx) },
         { pattern: /^list:(\d+)$/, handler: (ctx) => listRidesHandler.handleCallback(ctx) },
         { pattern: /^list:close$/, handler: (ctx) => listRidesHandler.handleClose(ctx) },
         { pattern: /^planned:list:(\d+)$/, handler: (ctx) => plannedRidesHandler.handleCallback(ctx) },
         { pattern: /^planned:list:close$/, handler: (ctx) => plannedRidesHandler.handleClose(ctx) },
-        { pattern: /^rideowner:update:(\w+)$/, handler: (ctx) => updateRideHandler.handleCallback(ctx) },
-        { pattern: /^rideowner:duplicate:(\w+)$/, handler: (ctx) => duplicateRideHandler.handleCallback(ctx) },
+        { pattern: /^rideowner:update:(\w+)$/, handler: (ctx) => {
+          rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+          return updateRideHandler.handleCallback(ctx);
+        } },
+        { pattern: /^rideowner:duplicate:(\w+)$/, handler: (ctx) => {
+          rideSettingsHandler.cancelPendingParticipantLimitInput(ctx);
+          return duplicateRideHandler.handleCallback(ctx);
+        } },
         { pattern: /^rideowner:delete:(\w+)$/, handler: (ctx) => deleteRideHandler.handleCallback(ctx) },
         { pattern: /^rideowner:cancel:(\w+)$/, handler: (ctx) => cancelRideHandler.handleCallback(ctx) },
         { pattern: /^rideowner:resume:(\w+)$/, handler: (ctx) => resumeRideHandler.handleCallback(ctx) },
@@ -183,6 +225,9 @@ export class Bot {
         { pattern: /^settings:user:bool:(\w+):(on|off)$/, handler: (ctx) => rideSettingsHandler.handleUserBooleanCallback(ctx) },
         { pattern: /^settings:user:notification-level:(\w+)$/, handler: (ctx) => rideSettingsHandler.handleUserNotificationLevelCallback(ctx) },
         { pattern: /^settings:ride:bool:(\w+):(on|off):(\w+)$/, handler: (ctx) => rideSettingsHandler.handleRideBooleanCallback(ctx) },
+        { pattern: /^settings:user:participant-limit$/, handler: (ctx) => rideSettingsHandler.handleUserParticipantLimitCallback(ctx) },
+        { pattern: /^settings:ride:participant-limit:(\w+)$/, handler: (ctx) => rideSettingsHandler.handleRideParticipantLimitCallback(ctx) },
+        { pattern: /^settings:participant-limit:cancel:([0-9a-f]+)$/, handler: (ctx) => rideSettingsHandler.handleParticipantLimitCancel(ctx) },
         { pattern: /^settings:close$/, handler: (ctx) => rideSettingsHandler.handleClose(ctx) },
         { pattern: /^wizard:(\w+)(?::(.*))?$/, handler: (ctx) => this.wizard.handleWizardAction(ctx) },
         { pattern: /^airide:(confirm|cancel):(\d+:\d+)$/, handler: (ctx) => this.aiRideHandler.handleCallback(ctx) },
@@ -219,6 +264,8 @@ export class Bot {
         await mainMenuHandler(ctx);
         return;
       }
+
+      if (await this.botConfig.settingsTextInput(ctx)) return;
 
       await this.handleRideDialogInput(ctx);
     });

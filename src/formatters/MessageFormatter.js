@@ -1,3 +1,7 @@
+import { formatGoogleMapsLinks } from '../utils/google-maps-links.js';
+import { getStartPoints, formatMeetingPoints } from '../utils/start-points.js';
+import { normalizeRichLists } from '../utils/rich-lists.js';
+import { formatSpeedField, getPaceGroups, groupParticipants } from '../utils/pace-groups.js';
 import { config } from '../config.js';
 import { escapeHtml } from '../utils/html-escape.js';
 import { InlineKeyboard } from 'grammy';
@@ -86,6 +90,16 @@ function visibleHtmlLength(html) {
   return $.root().text().length;
 }
 
+import { parseTelegramChatLink } from '../utils/telegram-chat-link.js';
+
+/**
+ * Escape user-entered text and preserve its line breaks in Telegram Rich HTML.
+ * @param {string} text - User-entered text
+ * @returns {string} Escaped Rich HTML text
+ */
+function escapeRichText(text) {
+  return escapeHtml(text).replace(/\r\n?|\n/g, '<br>');
+}
 
 /**
  * Handles formatting messages for display
@@ -117,6 +131,18 @@ export class MessageFormatter {
       const label = route.label || getDerivedRouteLabel(route.url, language);
       return `<a href="${escapeHtml(route.url)}">${escapeHtml(label)}</a>`;
     }).join(', ');
+  }
+
+  /**
+   * Render a validated Telegram coordination chat as a short HTML link.
+   * @param {string} chat
+   * @param {string} language
+   * @returns {string}
+   */
+  renderChatLink(chat, language = config.i18n.defaultLanguage) {
+    const result = parseTelegramChatLink(chat);
+    if (result.error) return '';
+    return `<a href="${escapeHtml(result.link)}">${this.translate('formatter.openChat', {}, language)}</a>`;
   }
 
   /**
@@ -168,10 +194,24 @@ export class MessageFormatter {
     
     // Don't add participation buttons for cancelled rides
     if (!ride.cancelled) {
-      // Show all three participation buttons
-      keyboard.text(this.translate('buttons.join', {}, language), `join:${ride.id}`);
-      keyboard.text(this.translate('buttons.thinking', {}, language), `thinking:${ride.id}`);
-      keyboard.text(this.translate('buttons.pass', {}, language), `skip:${ride.id}`);
+      if (ride.settings?.requireParticipationApproval) {
+        keyboard.text(this.translate('buttons.apply', {}, language), `apply:${ride.id}`);
+        keyboard.text(this.translate('buttons.notParticipating', {}, language), `skip:${ride.id}`);
+      } else {
+        keyboard.text(this.translate('buttons.join', {}, language), `join:${ride.id}`);
+        keyboard.text(this.translate('buttons.thinking', {}, language), `thinking:${ride.id}`);
+        keyboard.text(this.translate('buttons.pass', {}, language), `skip:${ride.id}`);
+      }
+    }
+
+    if (!ride.cancelled && getPaceGroups(ride).length) {
+      keyboard.row();
+      for (const group of getPaceGroups(ride)) keyboard.text(group, `pacegroup:${ride.id}:${group}`);
+    }
+
+    if (!ride.cancelled && getStartPoints(ride).length) {
+      keyboard.row();
+      for (const point of getStartPoints(ride)) keyboard.text(point, `startpoint:${ride.id}:${point}`);
     }
 
     if (isForCreator) {
@@ -226,6 +266,7 @@ export class MessageFormatter {
    */
   formatRideMessage(ride, participation, options = {}) {
     const language = options.lang || config.i18n.defaultLanguage;
+    const approvalRequired = ride.settings?.requireParticipationApproval === true;
     // Use DateParser for consistent timezone handling
     const formatParagraph = lines => `<p>${lines.join('<br>')}</p>\n`;
     // Insert user blocks only after compacting application-owned paragraphs so
@@ -242,16 +283,17 @@ export class MessageFormatter {
     const participantCount = joinedParticipants.length;
     const thinkingCount = thinkingParticipants.length;
     const notInterestedCount = skippedParticipants.length;
+    const participantLimit = ride.settings?.participantLimit ?? 0;
+    const participantLimitLine = participantLimit > 0
+      ? `${this.translate('formatter.labels.participantLimit', {}, language)}: ${participantLimit}<br>`
+      : '';
     
-    const participantsList = this.formatParticipantsWithLogic(
-      joinedParticipants,
-      this.translate('formatter.noOneJoinedYet', {}, language),
-      language
-    );
+    const participantsList = this.formatPaceGroupParticipants(ride, joinedParticipants, language)
+      || this.translate('formatter.noOneJoinedYet', {}, language);
     
     // Conditional content - show empty content for hidden sections to avoid empty lines
     const thinkingContent = thinkingCount > 0 
-      ? this.formatParticipantsList(thinkingParticipants, language)
+      ? this.formatPaceGroupParticipants(ride, thinkingParticipants, language)
       : '';
     
     const notInterestedContent = notInterestedCount > 0
@@ -283,8 +325,11 @@ export class MessageFormatter {
       group3.push(`👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}`);
     }
     if (ride.meetingPoint) {
-      const meetingPoint = TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint);
-      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${meetingPoint}`);
+      const multiple = getStartPoints(ride).length > 0;
+      const meetingPoint = ride.meetingPointHtml
+        ? TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint)
+        : formatMeetingPoints(ride);
+      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}:${multiple && !ride.meetingPointHtml ? '' : ' '}${meetingPoint}`);
     }
     const rideRouteLinks = this.renderRouteLinks(ride, language);
     if (rideRouteLinks) {
@@ -302,23 +347,29 @@ export class MessageFormatter {
     if (ride.duration) {
       group4.push(`⏱ ${this.translate('formatter.labels.duration', {}, language)}: ${this.formatDuration(ride.duration, language)}`);
     }
-    if (ride.speedMin || ride.speedMax) {
-      group4.push(`⚡ ${this.translate('formatter.labels.speed', {}, language)}: ${this.formatSpeedRange(ride.speedMin, ride.speedMax, language)}`);
+    if (formatSpeedField(ride, 'speed', language)) {
+      group4.push(this.formatSpeedCharacteristic(ride, 'speed', '⚡', language).replace(/\n/g, '<br>'));
     }
-    if (ride.cruisingSpeedMin || ride.cruisingSpeedMax) {
-      group4.push(`🛣️ ${this.translate('formatter.labels.cruisingSpeed', {}, language)}: ${this.formatSpeedRange(ride.cruisingSpeedMin, ride.cruisingSpeedMax, language)}`);
+    if (formatSpeedField(ride, 'cruisingSpeed', language)) {
+      group4.push(this.formatSpeedCharacteristic(ride, 'cruisingSpeed', '🛣️', language).replace(/\n/g, '<br>'));
     }
     if (group4.length > 0) {
       rideDetails += formatParagraph(group4);
     }
     
-    // Group 5: Additional info
+    // Group 5: Coordination chat and additional info
+    const chatLink = this.renderChatLink(ride.chat, language);
+    if (chatLink) {
+      rideDetails += formatParagraph([
+        `💬 ${this.translate('formatter.labels.chat', {}, language)}: ${chatLink}`
+      ]);
+    }
     if (ride.additionalInfo) {
-      const additionalInfo = TelegramRichText.renderField(
+      const additionalInfo = ride.additionalInfoHtml ? TelegramRichText.renderField(
         ride.additionalInfoHtml,
         ride.additionalInfo,
         { allowBlocks: true }
-      );
+      ) : formatGoogleMapsLinks(ride.additionalInfo).replace(/\r\n?|\n/g, '<br>');
       if (/<(?:p|pre|blockquote|ul|ol|table|figure|tg-math-block|h[1-6]|aside|footer|hr|details)(?:\s|>)/.test(additionalInfo)) {
         rideDetails += formatParagraph([
           `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}:`
@@ -333,10 +384,9 @@ export class MessageFormatter {
     }
     
     if (options.preview) {
-      return compactRideParagraphs(`<h3>🚲 ${escapeHtml(ride.title)}</h3>\n${rideDetails}`)
+      return compactRideParagraphs(`<h3>🚲 ${escapeRichText(ride.title)}</h3>\n${rideDetails}`)
         .replace(additionalInfoBlockToken, () => additionalInfoBlock);
     }
-
     // Add cancellation instructions if the ride is cancelled
     const cancelledInstructions = ride.cancelled
       ? `\n<p>${this.translate('templates.cancelledMessage', {}, language)}</p>`
@@ -358,18 +408,19 @@ export class MessageFormatter {
       ? `<a href="https://t.me/${options.botUsername}?start=calendar_${ride.id}">${this.translate('buttons.addToCalendar', {}, language)}</a><br>`
       : '';
     const messageFields = {
-      title: escapeHtml(ride.title),
+      title: escapeRichText(ride.title),
       cancelledBadge: ride.cancelled ? ` ${this.translate('templates.cancelled', {}, language)}` : '',
       rideDetails,
+      participantLimitLine,
       participantCount,
-      participants: participantsList,
+      participants: `${getPaceGroups(ride).length && joinedParticipants.length ? '<br>' : ''}${participantsList}`,
       thinkingLine: thinkingCount > 0
-        ? `<br>🤔 ${this.translate('formatter.participation.thinking', {}, language)} (${thinkingCount}): ${thinkingContent}`
+        ? `<br>🤔 ${this.translate(approvalRequired ? 'formatter.participation.applications' : 'formatter.participation.thinking', {}, language)} (${thinkingCount}): ${getPaceGroups(ride).length ? '<br>' : ''}${thinkingContent}`
         : '',
       notInterestedLine: notInterestedCount > 0
-        ? `<br>🙅 ${this.translate('formatter.participation.notInterested', {}, language)}: ${notInterestedContent}`
+        ? `<br>🙅 ${this.translate(approvalRequired ? 'formatter.participation.rejectedOrDeclined' : 'formatter.participation.notInterested', {}, language)}: ${notInterestedContent}`
         : '',
-      joinedLabel: this.translate('formatter.participation.joined', {}, language),
+      joinedLabel: this.translate(approvalRequired ? 'formatter.participation.accepted' : 'formatter.participation.joined', {}, language),
       cancelledInstructions,
       shareBlock,
       groupChatBlock,
@@ -386,7 +437,7 @@ export class MessageFormatter {
       message = message.replace(additionalInfoBlockToken, () => additionalInfoBlock);
     }
     
-    return message;
+    return normalizeRichLists(message);
   }
 
   /**
@@ -428,8 +479,8 @@ export class MessageFormatter {
       group3 += `👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}\n`;
     }
     if (rideData.meetingPoint) {
-      const meetingPoint = escapeHtml(rideData.meetingPoint);
-      group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${meetingPoint}\n`;
+      // Previews without lists use ordinary Telegram HTML, which requires literal newlines.
+      group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}:${getStartPoints(rideData).length ? '' : ' '}${formatMeetingPoints(rideData).replace(/<br>/g, '\n')}\n`;
     }
     const previewRouteLinks = this.renderRouteLinks(rideData, language);
     if (previewRouteLinks) {
@@ -447,20 +498,23 @@ export class MessageFormatter {
     if (rideData.duration) {
       group4 += `⏱ ${this.translate('formatter.labels.duration', {}, language)}: ${this.formatDuration(rideData.duration, language)}\n`;
     }
-    if (rideData.speedMin || rideData.speedMax) {
-      group4 += `⚡ ${this.translate('formatter.labels.speed', {}, language)}: ${this.formatSpeedRange(rideData.speedMin, rideData.speedMax, language)}\n`;
+    if (formatSpeedField(rideData, 'speed', language)) {
+      group4 += `${this.formatSpeedCharacteristic(rideData, 'speed', '⚡', language)}\n`;
     }
-    if (rideData.cruisingSpeedMin || rideData.cruisingSpeedMax) {
-      group4 += `🛣️ ${this.translate('formatter.labels.cruisingSpeed', {}, language)}: ${this.formatSpeedRange(rideData.cruisingSpeedMin, rideData.cruisingSpeedMax, language)}\n`;
+    if (formatSpeedField(rideData, 'cruisingSpeed', language)) {
+      group4 += `${this.formatSpeedCharacteristic(rideData, 'cruisingSpeed', '🛣️', language)}\n`;
     }
     if (group4) {
       message += `\n${group4}`;
     }
 
-    // Group 5: Additional info
+    // Group 5: Coordination chat and additional info
+    const previewChatLink = this.renderChatLink(rideData.chat, language);
+    if (previewChatLink) {
+      message += `\n💬 ${this.translate('formatter.labels.chat', {}, language)}: ${previewChatLink}\n`;
+    }
     if (rideData.additionalInfo) {
-      const additionalInfo = escapeHtml(rideData.additionalInfo);
-      message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${additionalInfo}\n`;
+      message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${formatGoogleMapsLinks(rideData.additionalInfo)}\n`;
     }
 
     return message;
@@ -494,7 +548,7 @@ export class MessageFormatter {
       ];
 
       if (ride.meetingPoint) {
-        details.push(`📍 ${escapeHtml(ride.meetingPoint)}`);
+        details.push(`📍 ${formatMeetingPoints(ride)}`);
       }
 
       // Add chat information
@@ -551,7 +605,7 @@ export class MessageFormatter {
       const details = [`📅 <tg-time unix="${unixTime}">${datetime}</tg-time>`];
 
       if (ride.meetingPoint) {
-        details.push(`📍 ${escapeHtml(ride.meetingPoint)}`);
+        details.push(`📍 ${formatMeetingPoints(ride)}`);
       }
 
       const participationState = ['joined', 'thinking'].find(state =>
@@ -615,18 +669,58 @@ export class MessageFormatter {
     return this.translate('templates.deleteConfirmation');
   }
 
+  /** Format a speed heading followed by a scalar or lettered list.
+   * @param {Object} ride
+   * @param {string} prefix
+   * @param {string} icon
+   * @param {string} language
+   * @returns {string}
+   */
+  formatSpeedCharacteristic(ride, prefix, icon, language) {
+    const separator = ride[`${prefix}Groups`]?.length > 1 ? '' : ' ';
+    return `${icon} ${this.translate(`formatter.labels.${prefix}`, {}, language)}:${separator}${formatSpeedField(ride, prefix, language, { rich: true })}`;
+  }
+
+  /** Format a section with complete group counts and bounded participant names.
+   * @param {Object} ride
+   * @param {Object[]} participants
+   * @param {string} language
+   * @param {{full?: boolean}} options
+   * @returns {string}
+   */
+  formatPaceGroupParticipants(ride, participants, language, { full = false } = {}) {
+    if (!participants.length) return '';
+    if (!getPaceGroups(ride).length) return full
+      ? participants.map(person => this.formatParticipant(person, ride)).join(', ')
+      : this.formatParticipantsList(participants, language, ride);
+    let remaining = full ? participants.length : config.maxParticipantsDisplay;
+    const format = people => {
+      const shown = people.slice(0, remaining);
+      remaining -= shown.length;
+      const displayedList = shown.map(person => this.formatParticipant(person, ride)).join(', ');
+      return shown.length === people.length ? displayedList
+        : this.translate('formatter.andMoreParticipants', { displayedList, count: people.length - shown.length }, language).trim();
+    };
+    const items = groupParticipants(ride, participants).filter(group => group.name || group.participants.length)
+      .map(group => `<li>${group.name || this.translate('paceGroups.unassigned', {}, language)} (${group.participants.length}): ${group.participants.length ? format(group.participants) : '—'}</li>`)
+      .join('');
+    return `<ul>${items}</ul>`;
+  }
+
   /**
    * Format participants list with truncation for large numbers
    * @param {Array} participants - List of participants
+   * @param {string} language
+   * @param {Object|null} ride
    * @returns {string} - Formatted participants list
    */
-  formatParticipantsList(participants, language = config.i18n.defaultLanguage) {
+  formatParticipantsList(participants, language = config.i18n.defaultLanguage, ride = null) {
     const maxDisplay = config.maxParticipantsDisplay;
     
     if (participants.length <= maxDisplay) {
       // Show all participants if within limit
       return participants
-        .map(p => this.formatParticipant(p))
+        .map(p => this.formatParticipant(p, ride))
         .join(', ');
     } else {
       // Show first N participants and "and X more"
@@ -634,7 +728,7 @@ export class MessageFormatter {
       const remainingCount = participants.length - maxDisplay;
       
       const displayedList = displayedParticipants
-        .map(p => this.formatParticipant(p))
+        .map(p => this.formatParticipant(p, ride))
         .join(', ');
       
       return this.translate('formatter.andMoreParticipants', {
@@ -647,25 +741,23 @@ export class MessageFormatter {
   /**
    * Format a single participant
    * @param {Object} participant - Participant object
+   * @param {Object|null} ride - Ride containing selectable start points
    * @returns {string} - Formatted participant name
    */
-  formatParticipant(participant) {
-    let displayName;
-    
-    // If we have first name or last name (new format)
-    if (participant.firstName || participant.lastName) {
-      const fullName = `${participant.firstName} ${participant.lastName}`.trim();
-      // If we also have a username, show both
-      if (participant.username) {
-        displayName = `${escapeHtml(fullName)} (@${escapeHtml(participant.username)})`;
-      } else {
-        displayName = escapeHtml(fullName);
-      }
-    } else {
-      // Legacy format or username-only
-      displayName = participant.username.includes(' ') ? escapeHtml(participant.username) : `@${escapeHtml(participant.username)}`;
+  formatParticipant(participant, ride = null) {
+    return `<a href="tg://user?id=${participant.userId}">${escapeHtml(this.formatParticipantName(participant))}</a>${getStartPoints(ride).includes(participant.startPoint) ? ` [${participant.startPoint}]` : ''}`;
+  }
+
+  /** Format the same participant name for text-only Telegram buttons.
+   * @param {Object} participant - Stored participant profile
+   * @returns {string} - Unescaped display name
+   */
+  formatParticipantName(participant) {
+    const fullName = `${participant.firstName || ''} ${participant.lastName || ''}`.trim();
+    if (fullName) return participant.username ? `${fullName} (@${participant.username})` : fullName;
+    if (participant.username) {
+      return participant.username.includes(' ') ? participant.username : `@${participant.username}`;
     }
-    
-    return `<a href="tg://user?id=${participant.userId}">${displayName}</a>`;
+    return String(participant.userId);
   }
 }

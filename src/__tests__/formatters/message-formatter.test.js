@@ -38,6 +38,14 @@ describe('MessageFormatter', () => {
   let originalDefaultLanguage;
   const tr = (language, key, params = {}) => t(language, key, params, { fallbackLanguage: 'en' });
 
+  it.each(['formatRideMessage', 'formatRidePreview'])('formats only Google Maps links in additional info with %s', method => {
+    const ride = { title: 'Ride', date: new Date('2025-03-30T10:00:00Z'),
+      additionalInfo: '<Gate> https://maps.app.goo.gl/BvBKw3nji6VmDuLa7\nhttps://www.google.com/maps/@50.890537,15.331147,17z?entry=ttu&g_ep=abc https://example.com/info' };
+    const result = messageFormatter[method](ride);
+    expect(result).toContain('&lt;Gate&gt; <a href="https://maps.app.goo.gl/BvBKw3nji6VmDuLa7">[Google Maps]</a>');
+    expect(result).toContain('<a href="https://www.google.com/maps/@50.890537,15.331147,17z?entry=ttu&amp;g_ep=abc">[Google Maps]</a> https://example.com/info');
+  });
+
   beforeEach(() => {
     messageFormatter = new MessageFormatter();
     // Save original config value
@@ -128,6 +136,24 @@ describe('MessageFormatter', () => {
 
       expect(result.inline_keyboard.flat()).not.toEqual(
         expect.arrayContaining([expect.objectContaining({ callback_data: 'calendar:menu:123' })])
+      );
+    });
+
+    it('shows only apply and not-participating actions for moderated rides', () => {
+      const ride = {
+        id: '123',
+        cancelled: false,
+        settings: { requireParticipationApproval: true }
+      };
+
+      const result = messageFormatter.getRideKeyboard(ride, 'en', false);
+
+      expect(result.inline_keyboard.flat()).toEqual([
+        expect.objectContaining({ callback_data: 'apply:123' }),
+        expect.objectContaining({ callback_data: 'skip:123' })
+      ]);
+      expect(result.inline_keyboard.flat()).not.toEqual(
+        expect.arrayContaining([expect.objectContaining({ callback_data: 'join:123' })])
       );
     });
 
@@ -279,6 +305,7 @@ describe('MessageFormatter', () => {
         speedMin: 25,
         speedMax: 30,
         cancelled: false,
+        chat: 'https://t.me/+invite_Hash-1',
         additionalInfo: 'Bring lights and a jacket'
       };
       
@@ -303,6 +330,8 @@ describe('MessageFormatter', () => {
       expect(result).toContain('<br>📍 Meeting point: Test Location');
       expect(result).toContain('<br><br>📏 Distance:');
       expect(result).toContain('<br><br>ℹ️ Additional info:');
+      expect(result).toContain('💬 Chat: <a href="https://t.me/+invite_Hash-1">Open chat</a>');
+      expect(result.indexOf('💬 Chat:')).toBeLessThan(result.indexOf('ℹ️ Additional info:'));
       expect(result).toContain('<br><br>🚴 Joined');
       expect(result).toContain('<br><br>🎫 #Ride #123</p>');
       expect(result).toContain('Test Location');
@@ -311,7 +340,7 @@ describe('MessageFormatter', () => {
       expect(result).toContain('Ride #123');
       expect(result).toContain('Bring lights and a jacket');
       expect(messageFormatter.formatDuration).toHaveBeenCalledWith(120, 'en');
-      expect(messageFormatter.formatSpeedRange).toHaveBeenCalledWith(25, 30, 'en');
+      expect(result).toContain('25-30 km/h');
     });
 
     it('renders sanitized rich text siblings instead of escaping them', () => {
@@ -440,6 +469,14 @@ describe('MessageFormatter', () => {
       expect(result).toContain('<a href="tg://user?id=101112">@testuser3</a>');
     });
 
+    it.each([['ru', 'Отклонены/отказались', 'Не интересно'], ['en', 'Rejected/declined', 'Not interested']])('uses the declined label only for moderated rides in %s', (lang, moderated, ordinary) => {
+      const ride = { id: '123', title: 'Ride', date: new Date('2025-03-30T10:00:00Z'), settings: { requireParticipationApproval: true } };
+      const participation = { joined: [], thinking: [], skipped: [{ userId: 77, firstName: 'Guest' }] };
+      expect(messageFormatter.formatRideMessage(ride, participation, { lang })).toContain(`${moderated}: 1`);
+      ride.settings.requireParticipationApproval = false;
+      expect(messageFormatter.formatRideMessage(ride, participation, { lang })).toContain(`${ordinary}: 1`);
+    });
+
     it('escapes the ride title inside the Rich Message heading', () => {
       const result = messageFormatter.formatRideMessage({
         id: '123',
@@ -449,6 +486,22 @@ describe('MessageFormatter', () => {
 
       expect(result).toContain('<h3>🚲 &lt;Night &amp; Ride&gt;</h3>');
       expect(result).not.toContain('<Night & Ride>');
+    });
+
+    it('preserves line breaks in user-entered text fields in Rich Messages', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123',
+        title: 'Night\nRide',
+        date: new Date('2025-03-30T10:00:00Z'),
+        organizer: 'John & Jane\r\nBike Club',
+        meetingPoint: 'Main square\rNear the fountain',
+        additionalInfo: 'Bring lights\nTake warm clothes'
+      }, { joined: [], thinking: [], skipped: [] });
+
+      expect(result).toContain('<h3>🚲 Night<br>Ride</h3>');
+      expect(result).toContain('👤 Organizer: John &amp; Jane<br>Bike Club');
+      expect(result).toContain('📍 Meeting point: Main square<br>Near the fountain');
+      expect(result).toContain('ℹ️ Additional info: Bring lights<br>Take warm clothes');
     });
 
     it('should format date using the selected message language', () => {
@@ -608,6 +661,42 @@ describe('MessageFormatter', () => {
       expect(result).toContain(`🚴 ${tr(language, 'formatter.participation.joined')} (0): ${tr(language, 'formatter.noOneJoinedYet')}`);
       expect(result).not.toContain(`🤔 ${tr(language, 'formatter.participation.thinking')}`);
       expect(result).not.toContain(`🙅 ${tr(language, 'formatter.participation.notInterested')}`);
+    });
+
+    it.each(['en', 'ru'])('shows a positive participant limit directly above Joined (%s)', language => {
+      const ride = {
+        id: '123',
+        title: 'Limited Ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        settings: { participantLimit: 5 }
+      };
+
+      const result = messageFormatter.formatRideMessage(
+        ride,
+        { joined: [], thinking: [], skipped: [] },
+        { lang: language }
+      );
+
+      expect(result).toContain(
+        `${tr(language, 'formatter.labels.participantLimit')}: 5<br>🚴 ${tr(language, 'formatter.participation.joined')}`
+      );
+    });
+
+    it.each(['en', 'ru'])('omits the participant-limit line for unlimited rides (%s)', language => {
+      const ride = {
+        id: '123',
+        title: 'Unlimited Ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        settings: { participantLimit: 0 }
+      };
+
+      const result = messageFormatter.formatRideMessage(
+        ride,
+        { joined: [], thinking: [], skipped: [] },
+        { lang: language }
+      );
+
+      expect(result).not.toContain(tr(language, 'formatter.labels.participantLimit'));
     });
 
     it.each(['en', 'ru'])('should show Thinking section only when there are thinking participants (%s)', (language) => {

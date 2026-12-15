@@ -3,6 +3,7 @@ import { t } from '../i18n/index.js';
 import { escapeHtml } from './html-escape.js';
 import { TelegramRichText } from './telegram-rich-text.js';
 import { FORMATTED_PARAM_FIELDS } from './ride-formatted-fields.js';
+import { meetingPointsToInput } from './start-points.js';
 
 export class RideParamsHelper {
   /**
@@ -28,9 +29,12 @@ export class RideParamsHelper {
       duration: translate('params.duration'),
       speed: translate('params.speed'),
       cruisingSpeed: translate('params.cruisingSpeed'),
+      chat: translate('params.chat'),
       info: translate('params.info'),
       'settings.notifyParticipation': translate('params.settingsNotifyParticipation'),
       'settings.allowReposts': translate('params.settingsAllowReposts'),
+      'settings.requireParticipationApproval': translate('params.settingsRequireParticipationApproval'),
+      'settings.participantLimit': translate('params.settingsParticipantLimit'),
       id: translate('params.id')
     };
   }
@@ -57,6 +61,7 @@ export class RideParamsHelper {
     const source = TelegramRichText.read(message);
     const params = {};
     const formattedParams = {};
+    const meetingValues = [];
     const unknownParams = [];
     const [command, ...lines] = source.text.split('\n');
     let offset = command.length + 1;
@@ -69,17 +74,29 @@ export class RideParamsHelper {
       } else {
         const value = match[2].trim();
         if (key === 'route') (params.route ??= []).push(value);
-        else params[key] = value;
+        else if (['speed', 'cruisingSpeed', 'meet'].includes(key) && params[key] !== undefined) {
+          params[key] = [...(Array.isArray(params[key]) ? params[key] : [params[key]]), value];
+        } else params[key] = value;
 
         const field = FORMATTED_PARAM_FIELDS[key];
         if (field) {
           const start = offset + line.length - match[2].trimStart().length;
           const formatted = source.format(field, start, start + value.length);
+          if (key === 'meet') meetingValues.push(formatted);
           delete formattedParams[key];
           if (formatted.html !== escapeHtml(value)) formattedParams[key] = formatted;
         }
       }
       offset += rawLine.length + 1;
+    }
+    if (meetingValues.length > 1) {
+      delete formattedParams.meet;
+      if (meetingValues.some(value => value.html !== escapeHtml(value.text))) {
+        formattedParams.meet = {
+          text: meetingPointsToInput(meetingValues.map(value => value.text)),
+          html: meetingValues.map((value, index) => `S${index + 1}: ${value.html}`).join('<br>')
+        };
+      }
     }
     return { params, unknownParams, formattedParams, text: source.text };
   }

@@ -112,6 +112,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         await handler.handle(mockCtx);
 
         expect(mockAiRideService.parseRideText).toHaveBeenCalledWith('', {
+          isUpdate: false,
           dialogMessages: ['Evening Ride tomorrow 6pm']
         });
         expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalled();
@@ -120,13 +121,13 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         expect(state.lastParams).toMatchObject({ title: 'Evening Ride' });
       });
 
-      it('shows parseError and clears state when AI returns error', async () => {
+      it('shows serviceUnavailable and clears state when the provider is unavailable', async () => {
         mockAiRideService.parseRideText.mockResolvedValue({ params: null, error: 'service_unavailable' });
         mockCtx.message.text = '/airide some text';
 
         await handler.handle(mockCtx);
 
-        expect(mockCtx.reply).toHaveBeenCalledWith(tr('commands.airide.parseError'));
+        expect(mockCtx.reply).toHaveBeenCalledWith(tr('commands.airide.serviceUnavailable'));
         expect(handler.states.has('42:100')).toBe(false);
       });
     });
@@ -159,6 +160,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         await handler.handle(mockCtx);
 
         expect(mockAiRideService.parseRideText).toHaveBeenCalledWith('', {
+          isUpdate: true,
           dialogMessages: ['change speed to 25-28']
         });
         expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalled();
@@ -242,6 +244,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
         expect(mockRideService.getRide).toHaveBeenCalledWith('abc123');
         expect(mockAiRideService.parseRideText).toHaveBeenCalledWith('', {
+          isUpdate: true,
           dialogMessages: ['change speed to 25-28']
         });
       });
@@ -318,6 +321,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
       await handler.handleTextInput(mockCtx);
 
       expect(mockAiRideService.parseRideText).toHaveBeenCalledWith('', {
+        isUpdate: false,
         dialogMessages: ['road ride tomorrow 9am', 'speed 25-28']
       });
       expect(mockCtx.api.editMessageText).toHaveBeenCalled();
@@ -365,13 +369,13 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
       expect(handler.states.get('42:100').messageCount).toBe(10);
     });
 
-    it('clears state and replies parseError when AI returns error', async () => {
+    it('clears state and replies parseError when the model response is invalid', async () => {
       handler.states.set('42:100', {
         mode: 'create', rideId: null, ride: null,
         userMessages: [], messageCount: 0, lastParams: null,
         previewMessageId: null, botMessageIds: []
       });
-      mockAiRideService.parseRideText.mockResolvedValue({ params: null, error: 'service_unavailable' });
+      mockAiRideService.parseRideText.mockResolvedValue({ params: null, error: 'invalid_response' });
       mockCtx.message = { text: 'some text', message_id: 5 };
 
       await handler.handleTextInput(mockCtx);
@@ -605,7 +609,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     });
 
     it('update mode: confirm uses existing ride date when params has no when', async () => {
-      const existingDate = new Date('2026-04-12T09:00:00Z');
+      const existingDate = new Date('2099-04-12T09:00:00Z');
       const existingRide = { id: 'abc123', createdBy: 42, title: 'Old Ride', date: existingDate };
       mockRideService.updateRideFromParams.mockResolvedValue({ ride: { id: 'abc123' }, error: null });
       handler.states.set('42:100', {
@@ -623,6 +627,24 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         expect.stringContaining(language === 'ru' ? 'дата' : 'date')
       );
       expect(mockRideService.updateRideFromParams).toHaveBeenCalled();
+    });
+
+    it('update mode: archived ride requires an explicit new date', async () => {
+      const existingRide = {
+        id: 'abc123', createdBy: 42, title: 'Old Ride',
+        date: new Date(Date.now() - 60 * 60 * 1000)
+      };
+      handler.states.set('42:100', {
+        mode: 'update', rideId: 'abc123', ride: existingRide,
+        userMessages: ['speed 25'], messageCount: 1,
+        lastParams: { speed: '25' }, previewMessageId: 55, botMessageIds: [55]
+      });
+      mockCtx.match = ['airide:confirm:42:100', 'confirm', '42:100'];
+
+      await handler.handleCallback(mockCtx);
+
+      expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(tr('services.ride.archivedUpdate', { hours: 1 }));
+      expect(mockRideService.updateRideFromParams).not.toHaveBeenCalled();
     });
   });
 
@@ -810,9 +832,12 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
       expect(preview.speedMin).toBeNull();
     });
 
-    it('uses existing ride duration when AI did not extract duration (update mode)', async () => {
+    it('uses existing ride duration and notes when AI omits them in update mode', async () => {
       const existingDate = new Date('2026-04-12T09:00:00Z');
-      const ride = { id: 'abc123', createdBy: 42, title: 'Ride', date: existingDate, duration: 180 };
+      const ride = {
+        id: 'abc123', createdBy: 42, title: 'Ride', date: existingDate,
+        duration: 180, additionalInfo: 'Bring lights'
+      };
       mockAiRideService.parseRideText.mockResolvedValue({ params: { dist: '60' }, error: null });
       mockCtx.message = { text: 'distance 60km', message_id: 5 };
       handler.states.set('42:100', {
@@ -825,6 +850,15 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
       const previewArg = mockMessageFormatter.formatRidePreview.mock.calls[0][0];
       expect(previewArg.duration).toBe(180);
+      expect(previewArg.additionalInfo).toBe('Bring lights');
+    });
+
+    it('hides notes and the organizer when AI clears them in update mode', () => {
+      const ride = { title: 'Ride', additionalInfo: 'Bring lights', organizer: 'Alice' };
+
+      const preview = handler._buildPreviewObject({ info: '-', organizer: '-' }, { mode: 'update', ride });
+
+      expect(preview).toMatchObject({ additionalInfo: null, organizer: null });
     });
   });
 });

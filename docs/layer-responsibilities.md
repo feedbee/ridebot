@@ -98,6 +98,33 @@ If a piece of logic would need to be reused from another command, callback, wiza
 
 If a handler starts making decisions like "when state changes from X to Y, also do Z", that logic should usually move into a service dedicated to that use case.
 
+## Concurrent Mutations
+
+- Ride `settings` and user `settings.rideDefaults` updates are patches. Storage must update individual supplied fields without replacing unrelated settings from an earlier snapshot.
+- Track announcements through `addRideMessage` and `removeRideMessages`. Publication, cleanup, and unsharing must not replace the complete `messages` array read before a Telegram request.
+- Moderation requests use persisted `applicationMessages` tracking, separate from ride announcements. `NotificationService` links applicant profiles and deletes tracked requests when participation leaves pending state or a decision succeeds. Tracking uses atomic append/removal operations in storage; failed Telegram deletion does not roll back participation. Messages sent before tracking was introduced cannot be located for withdrawal cleanup.
+- `RideParticipationService` serializes each ride/user pair through persistence and notification/group side effects. A failed operation releases its queue so later actions can continue. This ordering is local to one service instance in one bot process; multiple active bot processes need shared coordination for Telegram side effects. Mongo's conditional participation writes still enforce state and capacity atomically across processes.
+- `RideMessagesService` serializes announcement refreshes per ride and reloads the ride inside the queue for every caller. Participation, lifecycle, and settings mutations may finish Telegram side effects out of order; rendering caller snapshots afterwards would restore stale announcements. `DeclineParticipantCommandHandler` also serializes its menu refreshes and reloads participation after announcement propagation. These queues are local to one bot process.
+- Announcement propagation retains tracking for transient Telegram errors and `not enough rights` permission failures, and returns `success: false` when any such edit fails. Restoring permissions allows the next propagation to retry the same announcement. Missing or permanently inaccessible announcements are removed from tracking through the atomic removal operation.
+
 ## Current Refactoring Direction
 
 This rule is especially relevant for participation flows. The handler should translate Telegram input into a participation request and communicate the result back to the user. The service layer should own participation transition rules such as notifications and attached-group synchronization.
+
+## Settings and Lifecycle Boundaries
+
+- Pace-group input and normalization are shared in `src/utils/pace-groups.js`.
+  `RideParticipationService` owns selecting a group and serializes it with status
+  changes for the same ride/user. Storage owns conditional selection writes,
+  preservation across status transitions, and atomic cleanup when speed lists
+  remove groups. Group selection changes no participation status, notifications,
+  or membership in the attached Telegram chat.
+
+- Starting-point parsing and normalization are shared in `src/utils/start-points.js`.
+  `RideParticipationService` serializes choices with pace-group and status changes.
+  Storage owns conditional selection, preservation, and atomic cleanup after edits.
+
+- `RideSettingsCommandHandler` dispatches settings commands and toggle callbacks. `SettingsPresenter` owns settings text and keyboards; `ParticipantLimitInputHandler` owns the numeric input sessions. Their separation preserves the existing Telegram UI.
+- `src/models/ride-settings.js` defines ride defaults and boolean setting names shared by services, parsers, and storage. Presentation labels and callback keys stay in the Telegram presentation layer.
+- `RideService.cancelRide` and `resumeRide` enforce lifecycle policy through `setRideCancelledIfActive`. Command handlers translate `ride_archived` and `already_in_state` failures into user-facing messages.
+- Conditional participation writes and cancel/resume writes check archival at the storage boundary. Mongo uses a date predicate in the write query; memory checks immediately before mutation. Crossing the archive boundary after the service read produces `ride_archived` without notifications or group membership changes.

@@ -57,7 +57,9 @@ describe('SettingsService', () => {
       expect(user.firstName).toBe('Alice');
       expect(user.settings.rideDefaults).toEqual({
         notifyParticipation: false,
-        allowReposts: false
+        allowReposts: false,
+        requireParticipationApproval: false,
+        participantLimit: 0
       });
     });
 
@@ -83,7 +85,7 @@ describe('SettingsService', () => {
       const user = await service.updateParticipationNotificationLevel(profile, 'membership');
 
       expect(user.settings).toEqual({
-        rideDefaults: { notifyParticipation: false, allowReposts: false },
+        rideDefaults: { notifyParticipation: false, allowReposts: false, requireParticipationApproval: false, participantLimit: 0 },
         participationNotificationLevel: 'membership'
       });
       await expect(service.getParticipationNotificationLevel(123)).resolves.toBe('membership');
@@ -119,7 +121,9 @@ describe('SettingsService', () => {
 
       expect(settings).toEqual({
         notifyParticipation: false,
-        allowReposts: false
+        allowReposts: false,
+        requireParticipationApproval: false,
+        participantLimit: 0
       });
     });
 
@@ -134,30 +138,16 @@ describe('SettingsService', () => {
 
       expect(settings).toEqual({
         notifyParticipation: false,
-        allowReposts: false
+        allowReposts: false,
+        requireParticipationApproval: false,
+        participantLimit: 0
       });
     });
 
-    it('merges ride updates against the current ride snapshot', () => {
-      const updatedSettings = SettingsService.resolveUpdatedRideSettings(
-        {
-          settings: {
-            notifyParticipation: true,
-            allowReposts: false
-          }
-        },
-        {
-          settings: {
-            notifyParticipation: false,
-            allowReposts: true
-          }
-        }
-      );
-
-      expect(updatedSettings).toEqual({
-        notifyParticipation: false,
-        allowReposts: true
-      });
+    it('defaults missing participant limits to unlimited', () => {
+      expect(SettingsService.getRideSettingsSnapshot({
+        settings: { notifyParticipation: false, allowReposts: true }
+      }).participantLimit).toBe(0);
     });
   });
 });

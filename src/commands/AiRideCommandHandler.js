@@ -1,8 +1,10 @@
+import { parseMeetingPoints, meetingPointsToInput } from '../utils/start-points.js';
+import { richListMessage } from '../utils/rich-lists.js';
 import { InlineKeyboard } from 'grammy';
 import { BaseCommandHandler } from './BaseCommandHandler.js';
 import { parseDateTimeInput } from '../utils/date-input-parser.js';
 import { normalizeCategory } from '../utils/category-utils.js';
-import { parseSpeedInput } from '../utils/speed-utils.js';
+import { parseSpeedField, speedInputError } from '../utils/pace-groups.js';
 import { parseDuration } from '../utils/duration-parser.js';
 import { RouteParser } from '../utils/route-parser.js';
 import { getRideRoutes, parseRouteEntries } from '../utils/route-links.js';
@@ -11,6 +13,7 @@ import { TelegramRichText } from '../utils/telegram-rich-text.js';
 import { FORMATTED_PARAM_FIELDS } from '../utils/ride-formatted-fields.js';
 import { escapeHtml } from '../utils/html-escape.js';
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
+import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifecycle.js';
 
 const MAX_DIALOG_MESSAGES = 10;
 
@@ -91,7 +94,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
 
     const resolvedInput = this._resolveCommandInput(ctx, rawText);
     if (resolvedInput.error) {
-      await ctx.reply(resolvedInput.error);
+      await this.replyWithCodeExamples(ctx, resolvedInput.error);
       return;
     }
 
@@ -183,6 +186,13 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       const hasTitle = params.title || existingRide?.title;
       const hasWhen = params.when || existingRide?.date;
 
+      if (state.mode === 'update' && isRideArchived(existingRide) && !params.when) {
+        await ctx.answerCallbackQuery(this.translate(ctx, 'services.ride.archivedUpdate', {
+          hours: RIDE_ARCHIVE_AFTER_HOURS
+        }));
+        return;
+      }
+
       if (!hasTitle || !hasWhen) {
         const missing = [
           !hasTitle ? (ctx.lang === 'ru' ? 'название' : 'title') : null,
@@ -266,17 +276,38 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     state.messageCount++;
 
     const { params, error } = await this.aiRideService.parseRideText('', {
+      isUpdate: state.mode === 'update',
       dialogMessages: state.userMessages
     });
 
     if (error) {
       this.states.delete(stateKey);
-      await ctx.reply(this.translate(ctx, 'commands.airide.parseError'));
+      const messageKey = error === 'service_unavailable'
+        ? 'commands.airide.serviceUnavailable'
+        : 'commands.airide.parseError';
+      await ctx.reply(this.translate(ctx, messageKey));
       return;
     }
 
     state.lastParams = params;
     state.formattedParams = findSourceFormatting(params, state.userSources);
+    if (params.meet !== undefined) {
+      const meeting = parseMeetingPoints(state.mode === 'update' && params.meet === '-' ? '' : params.meet);
+      if (meeting.error) {
+        await this._updateOrSendPreview(ctx, state, this.translate(ctx, `startPoints.${meeting.error}`),
+          new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`));
+        return;
+      }
+    }
+    for (const prefix of ['speed', 'cruisingSpeed']) {
+      if (params[prefix] === undefined) continue;
+      const parsed = parseSpeedField(params[prefix], prefix, state.mode === 'update');
+      if (parsed.error) {
+        await this._updateOrSendPreview(ctx, state, speedInputError(prefix, parsed, ctx.lang),
+          new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`));
+        return;
+      }
+    }
 
     // Enrich a copy of params with route-parsed data for the preview only.
     // state.lastParams stays as pure AI output; RideService re-parses on confirm.
@@ -313,10 +344,10 @@ export class AiRideCommandHandler extends BaseCommandHandler {
    * Mirrors the pattern used by RideWizard.updatePreviewMessage().
    */
   async _updateOrSendPreview(ctx, state, text, keyboard) {
-    const opts = { reply_markup: keyboard };
-    const rich = typeof text !== 'string';
-    if (!rich) opts.parse_mode = 'HTML';
-    const send = () => rich ? ctx.replyWithRichMessage(text, opts) : ctx.reply(text, opts);
+    const rich = typeof text !== 'string' || text.includes('<ul>');
+    const payload = typeof text !== 'string' ? text : (rich ? richListMessage(text) : text);
+    const opts = { ...(rich ? {} : { parse_mode: 'HTML' }), reply_markup: keyboard };
+    const send = () => rich ? ctx.replyWithRichMessage(payload, opts) : ctx.reply(payload, opts);
 
     if (!state.previewMessageId) {
       const msg = await send();
@@ -326,7 +357,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     try {
-      await ctx.api.editMessageText(ctx.chat.id, state.previewMessageId, text, opts);
+      await ctx.api.editMessageText(ctx.chat.id, state.previewMessageId, payload, opts);
     } catch (err) {
       if (err.description?.includes('message is not modified') ||
           err.message?.includes('message is not modified')) {
@@ -419,7 +450,8 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       date:         null,
       category:     null,
       organizer:    this._resolvePreviewOrganizer(params, state, options),
-      meetingPoint: params.meet      || existingRide?.meetingPoint || null,
+      meetingPoint: existingRide?.meetingPoint || null,
+      meetingPoints: existingRide?.meetingPoints,
       routes:       clearsRoutes ? [] : (routeInputs ? (parsedPreviewRoutes || null) : getRideRoutes(existingRide)),
       distance:     params.dist      ? parseFloat(params.dist)
                                      : (existingRide?.distance   ?? null),
@@ -428,8 +460,15 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       speedMax:     null,
       cruisingSpeedMin: null,
       cruisingSpeedMax: null,
+      chat: null,
       additionalInfo: null
     };
+
+    if (params.meet !== undefined) {
+      const parsed = parseMeetingPoints(state?.mode === 'update' && params.meet === '-' ? '' : params.meet);
+      preview.meetingPoint = meetingPointsToInput(parsed.points || []);
+      preview.meetingPoints = parsed.points || [];
+    }
 
     // date: AI param takes priority, else fall back to existing ride date
     if (params.when) {
@@ -455,34 +494,22 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       preview.category = normalizeCategory(categoryStr);
     }
 
-    // speed: parse into speedMin/speedMax (same as FieldProcessor does on save)
-    const speedStr = params.speed ?? null;
-    if (speedStr) {
-      const speedResult = parseSpeedInput(speedStr);
-      if (speedResult) {
-        preview.speedMin = speedResult.speedMin ?? null;
-        preview.speedMax = speedResult.speedMax ?? null;
+    for (const prefix of ['speed', 'cruisingSpeed']) {
+      if (params[prefix] !== undefined) {
+        const parsed = parseSpeedField(params[prefix], prefix, state?.mode === 'update');
+        if (parsed.data) Object.assign(preview, parsed.data);
+      } else if (existingRide) {
+        for (const suffix of ['Min', 'Max', 'Groups']) {
+          preview[`${prefix}${suffix}`] = existingRide[`${prefix}${suffix}`];
+        }
       }
-    } else if (existingRide) {
-      preview.speedMin = existingRide.speedMin ?? null;
-      preview.speedMax = existingRide.speedMax ?? null;
     }
 
-    const cruisingSpeedStr = params.cruisingSpeed ?? null;
-    if (cruisingSpeedStr) {
-      const cruisingSpeedResult = parseSpeedInput(cruisingSpeedStr);
-      if (cruisingSpeedResult) {
-        preview.cruisingSpeedMin = cruisingSpeedResult.speedMin ?? null;
-        preview.cruisingSpeedMax = cruisingSpeedResult.speedMax ?? null;
-      }
-    } else if (existingRide) {
-      preview.cruisingSpeedMin = existingRide.cruisingSpeedMin ?? null;
-      preview.cruisingSpeedMax = existingRide.cruisingSpeedMax ?? null;
-    }
+    preview.chat = params.chat === '-' ? null : (params.chat || existingRide?.chat || null);
 
-    // additionalInfo: only free-form notes
-    preview.additionalInfo = params.info === '-' ? null : (params.info ?? existingRide?.additionalInfo ?? null);
-    if (params.meet === '-') preview.meetingPoint = null;
+    preview.additionalInfo = existingRide && params.info === '-'
+      ? null
+      : (params.info ?? existingRide?.additionalInfo ?? null);
 
     return preview;
   }
@@ -497,7 +524,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
   _resolvePreviewOrganizer(params, state = null, options = {}) {
     const existingRide = state?.mode === 'update' ? state.ride : null;
     if (existingRide) {
-      return params.organizer || existingRide.organizer || null;
+      return params.organizer === '-' ? null : (params.organizer ?? existingRide.organizer ?? null);
     }
 
     return this.rideService.resolveCreateOrganizer(

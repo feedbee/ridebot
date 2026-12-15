@@ -1,3 +1,6 @@
+import { normalizeMeetingFields, getStartPoints } from '../utils/start-points.js';
+import { normalizeSpeedFields, getPaceGroups, SPEED_PREFIXES } from '../utils/pace-groups.js';
+import { isRideArchived } from '../services/ride-lifecycle.js';
 import { StorageInterface } from './interface.js';
 import { randomUUID } from 'crypto';
 import { normalizeCategory } from '../utils/category-utils.js';
@@ -39,6 +42,7 @@ export class MemoryStorage extends StorageInterface {
   }
 
   async createRide(ride) {
+    ride = normalizeMeetingFields(normalizeSpeedFields(ride));
     const id = this.generateShortId();
     
     let rideData = { ...ride };
@@ -63,7 +67,18 @@ export class MemoryStorage extends StorageInterface {
     return this.mapRideToInterface(newRide);
   }
 
+  async setRideCancelledIfActive(rideId, cancelled, userId) {
+    const ride = this.rides.get(rideId);
+    if (!ride) return null;
+    if (isRideArchived(ride)) return { status: 'ride_archived' };
+    if (Boolean(ride.cancelled) === cancelled) return { status: 'already_in_state' };
+    const updates = { cancelled };
+    if (userId !== null) updates.updatedBy = userId;
+    return { status: 'changed', ride: await this.updateRide(rideId, updates) };
+  }
+
   async updateRide(rideId, updates) {
+    updates = normalizeMeetingFields(normalizeSpeedFields(updates));
     const ride = this.rides.get(rideId);
     if (!ride) {
       throw new Error('Ride not found');
@@ -92,9 +107,32 @@ export class MemoryStorage extends StorageInterface {
     }
     const updatedRide = {
       ...ride,
-      ...updatesToApply
+      ...updatesToApply,
+      ...(updatesToApply.settings !== undefined
+        ? { settings: { ...(ride.settings || {}), ...updatesToApply.settings } }
+        : {})
     };
     
+    if (SPEED_PREFIXES.some(prefix => Object.hasOwn(updates, `${prefix}Groups`))) {
+      const groups = getPaceGroups(updatedRide);
+      for (const state of ['joined', 'thinking']) {
+        updatedRide.participation[state] = (updatedRide.participation?.[state] || []).map(person => {
+          if (groups.includes(person.paceGroup)) return person;
+          const { paceGroup, ...unassigned } = person;
+          return unassigned;
+        });
+      }
+    }
+    if (Object.hasOwn(updates, 'meetingPoints')) {
+      const names = getStartPoints(updatedRide);
+      for (const state of ['joined', 'thinking']) {
+        updatedRide.participation[state] = (updatedRide.participation?.[state] || []).map(person => {
+          if (names.includes(person.startPoint)) return person;
+          const { startPoint, ...unassigned } = person;
+          return unassigned;
+        });
+      }
+    }
     this.rides.set(rideId, updatedRide);
     return this.mapRideToInterface(updatedRide);
   }
@@ -106,6 +144,46 @@ export class MemoryStorage extends StorageInterface {
     }
 
     return this.mapRideToInterface(ride);
+  }
+
+  /** Atomically append one tracked announcement. */
+  async addRideMessage(rideId, message) {
+    const ride = this.rides.get(rideId);
+    if (!ride) throw new Error('Ride not found');
+    ride.messages = [...(ride.messages || []), message];
+    return this.mapRideToInterface(ride);
+  }
+
+  async removeRideMessages(rideId, messages) {
+    const ride = this.rides.get(rideId);
+    if (!ride) throw new Error('Ride not found');
+    const matches = new Set(messages.map(message => `${message.chatId}:${message.messageId}`));
+    ride.messages = (ride.messages || []).filter(message =>
+      !matches.has(`${message.chatId}:${message.messageId}`)
+    );
+    return this.mapRideToInterface(ride);
+  }
+
+  /** Add one tracked moderation request.
+   * @param {string} rideId
+   * @param {Object} message
+   */
+  async addApplicationMessage(rideId, message) {
+    const ride = this.rides.get(rideId);
+    if (!ride) throw new Error('Ride not found');
+    ride.applicationMessages = [...(ride.applicationMessages || []), message];
+  }
+
+  /** Remove one tracked moderation request.
+   * @param {string} rideId
+   * @param {Object} message
+   */
+  async removeApplicationMessage(rideId, message) {
+    const ride = this.rides.get(rideId);
+    if (!ride) throw new Error('Ride not found');
+    ride.applicationMessages = (ride.applicationMessages || []).filter(item =>
+      item.chatId !== message.chatId || item.messageId !== message.messageId
+    );
   }
 
   async getRidesByCreator(userId, skip, limit) {
@@ -193,6 +271,30 @@ export class MemoryStorage extends StorageInterface {
       ride.participation = { joined: [], thinking: [], skipped: [] };
     }
 
+    const currentState = ['joined', 'thinking', 'skipped']
+      .find(candidate => ride.participation[candidate].some(
+        participant => participant.userId === participantProfile.userId
+      )) || null;
+    if (currentState === state) {
+      return {
+        status: 'already_in_state',
+        ride: this.mapRideToInterface(ride),
+        previousState: currentState
+      };
+    }
+
+    const participantLimit = ride.settings?.participantLimit ?? 0;
+    if (state === 'joined'
+      && participantLimit > 0
+      && ride.participation.joined.length >= participantLimit) {
+      return {
+        status: 'participant_limit_reached',
+        ride: this.mapRideToInterface(ride),
+        previousState: currentState
+      };
+    }
+
+    const previousParticipant = currentState ? ride.participation[currentState].find(p => p.userId === participantProfile.userId) : null;
     // Remove user from all states first
     ride.participation.joined = ride.participation.joined.filter(p => p.userId !== participantProfile.userId);
     ride.participation.thinking = ride.participation.thinking.filter(p => p.userId !== participantProfile.userId);
@@ -207,11 +309,84 @@ export class MemoryStorage extends StorageInterface {
       createdAt: new Date()
     };
 
+    if (state !== 'skipped' && getPaceGroups(ride).includes(previousParticipant?.paceGroup)) {
+      participantData.paceGroup = previousParticipant.paceGroup;
+    }
+    if (state !== 'skipped' && getStartPoints(ride).includes(previousParticipant?.startPoint)) {
+      participantData.startPoint = previousParticipant.startPoint;
+    }
     ride.participation[state].push(participantData);
     
     // Update the ride in storage
     this.rides.set(rideId, ride);
-    return { ride: ride };
+    return {
+      status: 'changed',
+      ride: this.mapRideToInterface(ride),
+      previousState: currentState
+    };
+  }
+
+  async setParticipationForRideMode(rideId, state, participantProfile, requireParticipationApproval, expectedState) {
+    const ride = this.rides.get(rideId);
+    if (ride && isRideArchived(ride)) return { status: 'ride_archived' };
+    if (!ride || ride.cancelled || (ride.settings?.requireParticipationApproval === true) !== requireParticipationApproval) {
+      return null;
+    }
+    const actualState = ['joined', 'thinking', 'skipped'].find(participationState =>
+      (ride.participation?.[participationState] || []).some(p => p.userId === participantProfile.userId)
+    ) || null;
+    if (actualState !== expectedState) return null;
+    return this.setParticipation(rideId, state, participantProfile);
+  }
+
+  async setParticipationIfCurrent(rideId, userId, expectedState, targetState, participantProfile) {
+    const ride = this.rides.get(rideId);
+    if (ride && isRideArchived(ride)) return { status: 'ride_archived' };
+    if (!ride || ride.cancelled || ride.settings?.requireParticipationApproval !== true
+      || !(ride.participation?.[expectedState] || []).some(p => p.userId === userId)) {
+      return null;
+    }
+    return this.setParticipation(rideId, targetState, participantProfile);
+  }
+
+  /** Atomically select a group without changing participation status.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setPaceGroup(rideId, userId, group) {
+    const ride = this.rides.get(rideId);
+    if (!ride) return { status: 'ride_not_found' };
+    if (isRideArchived(ride)) return { status: 'ride_archived' };
+    if (ride.cancelled) return { status: 'ride_cancelled' };
+    if (!getPaceGroups(ride).includes(group)) return { status: 'group_not_found' };
+    const person = ['joined', 'thinking'].flatMap(state => ride.participation?.[state] || [])
+      .find(participant => participant.userId === userId);
+    if (!person) return { status: 'not_participating', ride: this.mapRideToInterface(ride) };
+    if (person.paceGroup === group) return { status: 'already_in_group', ride: this.mapRideToInterface(ride) };
+    person.paceGroup = group;
+    return { status: 'changed', ride: this.mapRideToInterface(ride) };
+  }
+
+  /** Select a start point using current participation and ride contents.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setStartPoint(rideId, userId, group) {
+    const ride = this.rides.get(rideId);
+    if (!ride) return { status: 'ride_not_found' };
+    if (isRideArchived(ride)) return { status: 'ride_archived' };
+    if (ride.cancelled) return { status: 'ride_cancelled' };
+    if (!getStartPoints(ride).includes(group)) return { status: 'group_not_found' };
+    const person = ['joined', 'thinking'].flatMap(state => ride.participation?.[state] || [])
+      .find(participant => participant.userId === userId);
+    if (!person) return { status: 'not_participating', ride: this.mapRideToInterface(ride) };
+    if (person.startPoint === group) return { status: 'already_in_group', ride: this.mapRideToInterface(ride) };
+    person.startPoint = group;
+    return { status: 'changed', ride: this.mapRideToInterface(ride) };
   }
 
   async getParticipation(rideId, userId) {
@@ -262,7 +437,7 @@ export class MemoryStorage extends StorageInterface {
     return this.mapUserToInterface(user);
   }
 
-  async upsertUser(userData) {
+  async upsertUser(userData, { initializeRideDefaults } = {}) {
     const existing = this.users.get(userData.userId);
     const now = new Date();
     const nextUser = {
@@ -271,12 +446,20 @@ export class MemoryStorage extends StorageInterface {
       firstName: userData.firstName ?? existing?.firstName ?? '',
       lastName: userData.lastName ?? existing?.lastName ?? '',
       settings: userData.settings !== undefined
-        ? { ...(existing?.settings || {}), ...userData.settings }
+        ? {
+            ...(existing?.settings || {}), ...userData.settings,
+            ...(userData.settings.rideDefaults !== undefined ? {
+              rideDefaults: { ...(existing?.settings?.rideDefaults || {}), ...userData.settings.rideDefaults }
+            } : {})
+          }
         : existing?.settings,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now
     };
 
+    if (initializeRideDefaults && !nextUser.settings?.rideDefaults) {
+      nextUser.settings = { ...(nextUser.settings || {}), rideDefaults: { ...initializeRideDefaults } };
+    }
     this.users.set(userData.userId, nextUser);
     return this.mapUserToInterface(nextUser);
   }

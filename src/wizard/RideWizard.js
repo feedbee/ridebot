@@ -1,4 +1,6 @@
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
+import { normalizeMeetingFields } from '../utils/start-points.js';
+import { richListMessage } from '../utils/rich-lists.js';
 import { InlineKeyboard } from 'grammy';
 import { config } from '../config.js';
 import { DEFAULT_CATEGORY, VALID_CATEGORIES, getCategoryLabel } from '../utils/category-utils.js';
@@ -10,6 +12,7 @@ import { UserProfile } from '../models/UserProfile.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
 
 import { formattedField } from '../utils/ride-formatted-fields.js';
+import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifecycle.js';
 
 export class RideWizard {
   /**
@@ -105,6 +108,7 @@ export class RideWizard {
       },
       isUpdate: prefillData?.isUpdate || false,  // Flag to indicate if this is an update
       originalRideId: prefillData?.originalRideId, // Store original ride ID for updates
+      requiresReschedule: Boolean(prefillData?.isUpdate && isRideArchived({ date: prefillData.datetime })),
       responseMode,
       errorMessageIds: [], // Track error message IDs
       primaryMessageId: null, // Track the primary wizard message ID
@@ -169,6 +173,12 @@ export class RideWizard {
           break;
 
         case 'keep':
+          if (state.step === 'date' && state.requiresReschedule) {
+            await ctx.answerCallbackQuery(this.translate(ctx, 'wizard.messages.archivedDateRequired', {
+              hours: RIDE_ARCHIVE_AFTER_HOURS
+            }));
+            return;
+          }
           // Move to the next step using field configuration
           const keepFieldConfig = getFieldConfig(state.step, ctx.lang);
           if (keepFieldConfig && keepFieldConfig.nextStep) {
@@ -229,10 +239,19 @@ export class RideWizard {
           if (!rideData.category) {
             rideData.category = DEFAULT_CATEGORY;
           }
-          
+
           if (state.isUpdate) {
             // Update existing ride
-            const updatedRide = await this.storage.updateRide(state.data.originalRideId, rideData);
+            const { ride: updatedRide, error } = await this.rideService.updateRideContent(
+              state.data.originalRideId,
+              rideData,
+              ctx.from.id,
+              { language: this.getContextLanguage(ctx) }
+            );
+            if (error) {
+              await this.sendStatus(ctx, state.responseMode, error, true);
+              return;
+            }
             await this.updateRideMessage(updatedRide, ctx);
             // Delete preview message
             await this._deletePreviewMessage(ctx, state);
@@ -247,7 +266,15 @@ export class RideWizard {
           } else {
             // Create new ride
             const creatorProfile = UserProfile.fromTelegramUser(ctx.from);
-            const ride = await this.rideService.createRide(rideData, creatorProfile);
+            const { ride, error } = await this.rideService.createRideContent(
+              rideData,
+              creatorProfile,
+              { language: this.getContextLanguage(ctx) }
+            );
+            if (error) {
+              await this.sendStatus(ctx, state.responseMode, error, true);
+              return;
+            }
 
             // Delete preview message and the wizard message before creating the ride message
             await this._deletePreviewMessage(ctx, state);
@@ -351,6 +378,10 @@ export class RideWizard {
         this.setFieldValue(state, fieldConfig, validationResult.value);
         this.setFormattedFieldValue(state, fieldConfig, richInput, ctx.message);
 
+        if (state.isUpdate && fieldConfig.dataKey === 'datetime') {
+          state.requiresReschedule = false;
+        }
+
         if (!state.isUpdate && fieldConfig.dataKey === 'organizer') {
           const submittedOrganizer = state.data.organizer;
           state.data.organizer = this.rideService.resolveCreateOrganizer(
@@ -396,10 +427,11 @@ export class RideWizard {
    * @param {Object} fieldConfig - Field configuration
    */
   clearFieldValue(state, fieldConfig) {
+    if (fieldConfig.dataKey === 'meetingPoint') state.data.meetingPoints = [];
     if (Array.isArray(fieldConfig.dataKey)) {
       // Multiple keys (e.g., speedMin, speedMax)
       fieldConfig.dataKey.forEach(key => {
-        state.data[key] = undefined;
+        state.data[key] = fieldConfig.type === 'speed' ? (key.endsWith('Groups') ? [] : null) : undefined;
       });
     } else {
       // Single key - always use undefined for consistency
@@ -433,6 +465,10 @@ export class RideWizard {
    * @param {*} value - Value to set
    */
   setFieldValue(state, fieldConfig, value) {
+    if (fieldConfig.dataKey === 'meetingPoint') {
+      Object.assign(state.data, normalizeMeetingFields({ meetingPoint: value }));
+      return;
+    }
     if (Array.isArray(fieldConfig.dataKey)) {
       // Multiple keys (e.g., speedMin, speedMax)
       Object.keys(value).forEach(key => {
@@ -459,13 +495,17 @@ export class RideWizard {
       organizerHtml:  d.organizerHtml  ?? null,
       meetingPoint:   d.meetingPoint   ?? null,
       meetingPointHtml: d.meetingPointHtml ?? null,
+      meetingPoints: d.meetingPoints,
       routes:         d.routes         ?? null,
       distance:       d.distance       ?? null,
       duration:       d.duration       ?? null,
+      speedGroups: d.speedGroups,
+      cruisingSpeedGroups: d.cruisingSpeedGroups,
       speedMin:       d.speedMin       ?? null,
       speedMax:       d.speedMax       ?? null,
       cruisingSpeedMin: d.cruisingSpeedMin ?? null,
       cruisingSpeedMax: d.cruisingSpeedMax ?? null,
+      chat:           d.chat           ?? null,
       additionalInfo: d.additionalInfo ?? null,
       additionalInfoHtml: d.additionalInfoHtml ?? null
     };
@@ -480,7 +520,7 @@ export class RideWizard {
   async updatePreviewMessage(ctx, state) {
     const language = this.getContextLanguage(ctx);
     const rideObj = this.buildPreviewRideObject(state);
-    const hasAnyData = Object.values(rideObj).some(v => v !== null);
+    const hasAnyData = Object.values(rideObj).some(v => v != null && (!Array.isArray(v) || v.length > 0));
     const previewText = hasAnyData
       ? this.messageFormatter.formatRidePreview(rideObj, language, { rich: true })
       : this.translate(ctx, 'wizard.preview.placeholder');
@@ -513,6 +553,16 @@ export class RideWizard {
         console.error('Error re-sending preview message:', sendErr);
       }
     }
+  }
+
+  /** Send a preview through the Rich Message boundary when it contains native lists.
+   * @param {Object} ctx
+   * @param {string} text
+   * @returns {Promise<Object>}
+   */
+  async sendPreview(ctx, text) {
+    return text.includes('<ul>') ? ctx.replyWithRichMessage(richListMessage(text))
+      : ctx.reply(text, { parse_mode: 'HTML' });
   }
 
   async sendWizardStep(ctx, edit = false) {
@@ -587,7 +637,8 @@ export class RideWizard {
     // Use custom formatter if provided
     if (fieldConfig.formatter) {
       const formatted = fieldConfig.formatter(state.data[fieldConfig.dataKey], state);
-      return escapeHtml(formatted.toString());
+      // Speed formatters generate escaped Rich HTML lists; other fields remain plain text.
+      return fieldConfig.type === FieldType.SPEED ? formatted : escapeHtml(formatted.toString());
     }
 
     if (fieldConfig.type === FieldType.CATEGORY) {
@@ -727,16 +778,16 @@ export class RideWizard {
    * @param {boolean} edit - Whether to edit existing message
    */
   async sendOrEditMessage(ctx, state, message, keyboard, edit) {
-    const options = { reply_markup: keyboard };
-    const isRich = typeof message !== 'string';
-    if (!isRich) options.parse_mode = 'HTML';
-    const send = () => isRich ? ctx.replyWithRichMessage(message, options) : ctx.reply(message, options);
+    const isRich = typeof message !== 'string' || message.includes('<ul>');
+    const payload = typeof message !== 'string' ? message : (isRich ? richListMessage(message) : message);
+    const options = { reply_markup: keyboard, ...(isRich ? {} : { parse_mode: 'HTML' }) };
+    const send = () => isRich ? ctx.replyWithRichMessage(payload, options) : ctx.reply(payload, options);
     try {
       let sentMessage;
       if (edit && state.primaryMessageId) {
         // Update existing message
         try {
-          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, message, options);
+          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, payload, options);
         } catch (error) {
           if (error.description?.includes('message is not modified') ||
               error.message?.includes('message is not modified')) {

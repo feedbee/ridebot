@@ -5,6 +5,7 @@
 import { jest } from '@jest/globals';
 import { ParticipationHandlers } from '../../commands/ParticipationHandlers.js';
 import { t } from '../../i18n/index.js';
+import { RIDE_ARCHIVE_AFTER_HOURS } from '../../services/ride-lifecycle.js';
 
 // Mock the grammy module
 jest.mock('grammy', () => {
@@ -27,11 +28,21 @@ describe.each(['en', 'ru'])('ParticipationHandlers (%s)', (language) => {
   let mockCtx;
   const tr = (key, params = {}) => t(language, key, params, { fallbackLanguage: 'en' });
 
+  it('reports direct joining for a creator or a stale Apply button after moderation is disabled', async () => {
+    mockRideParticipationService.changeParticipation.mockResolvedValue({
+      status: 'changed', ride: { id: '123' }, targetState: 'joined'
+    });
+    mockRideMessagesService.updateRideMessages.mockResolvedValue({ success: true });
+    await participationHandlers.handleApply(mockCtx);
+    expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(tr('commands.participation.joinedSuccess'));
+  });
+
   beforeEach(() => {
     // Create mock RideService
     mockRideService = {};
     mockRideParticipationService = {
-      changeParticipation: jest.fn()
+      changeParticipation: jest.fn(),
+      decideApplication: jest.fn()
     };
 
     // Create mock RideMessagesService
@@ -179,6 +190,20 @@ describe.each(['en', 'ru'])('ParticipationHandlers (%s)', (language) => {
       expect(mockRideMessagesService.updateRideMessages).not.toHaveBeenCalled();
     });
 
+    it('reports a reached participant limit without updating messages', async () => {
+      mockRideParticipationService.changeParticipation.mockResolvedValue({
+        status: 'participant_limit_reached',
+        targetState: 'joined'
+      });
+
+      await participationHandlers.handleJoinRide(mockCtx);
+
+      expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(
+        tr('commands.participation.participantLimitReached')
+      );
+      expect(mockRideMessagesService.updateRideMessages).not.toHaveBeenCalled();
+    });
+
     // Multi-chat propagation: just expect the simple reply
     it('should report join with simple reply even after multi-chat propagation', async () => {
       // Setup
@@ -304,6 +329,56 @@ describe.each(['en', 'ru'])('ParticipationHandlers (%s)', (language) => {
     });
   });
   
+  describe('handleApplicationDecision', () => {
+    it('maps an accepted application to the service and refreshes ride messages', async () => {
+      mockCtx.match = ['application:accept:123:789', 'accept', '123', '789'];
+      const acceptedRide = { id: '123', messages: [] };
+      mockRideParticipationService.decideApplication.mockResolvedValue({
+        status: 'changed',
+        ride: acceptedRide,
+        targetState: 'joined'
+      });
+      mockRideMessagesService.updateRideMessages.mockResolvedValue({
+        success: true,
+        updatedCount: 1,
+        removedCount: 0
+      });
+
+      await participationHandlers.handleApplicationDecision(mockCtx);
+
+      expect(mockRideParticipationService.decideApplication).toHaveBeenCalledWith(expect.objectContaining({
+        rideId: '123',
+        applicantUserId: 789,
+        actorUserId: 456,
+        decision: 'accept'
+      }));
+      expect(mockRideMessagesService.updateRideMessages).toHaveBeenCalledWith(acceptedRide, mockCtx);
+      expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(tr('commands.participation.applicationAccepted'));
+    });
+
+    it('reports stale application callbacks without updating messages', async () => {
+      mockCtx.match = ['application:reject:123:789', 'reject', '123', '789'];
+      mockRideParticipationService.decideApplication.mockResolvedValue({ status: 'stale' });
+
+      await participationHandlers.handleApplicationDecision(mockCtx);
+
+      expect(mockRideMessagesService.updateRideMessages).not.toHaveBeenCalled();
+      expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(tr('commands.participation.applicationStale'));
+    });
+
+    it('reports archived application callbacks without updating messages', async () => {
+      mockCtx.match = ['application:accept:123:789', 'accept', '123', '789'];
+      mockRideParticipationService.decideApplication.mockResolvedValue({ status: 'ride_archived' });
+
+      await participationHandlers.handleApplicationDecision(mockCtx);
+
+      expect(mockRideMessagesService.updateRideMessages).not.toHaveBeenCalled();
+      expect(mockCtx.answerCallbackQuery).toHaveBeenCalledWith(
+        tr('commands.participation.rideArchived', { hours: RIDE_ARCHIVE_AFTER_HOURS })
+      );
+    });
+  });
+
   describe('updateRideMessage', () => {
     it('should not update if messages array is missing', async () => {
       const ride = {

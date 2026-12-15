@@ -47,7 +47,8 @@ describe.each(['en', 'ru'])('ResumeRideCommandHandler (%s)', (language) => {
       await handler.handle(mockCtx);
 
       expect(mockCtx.reply).toHaveBeenCalledWith(
-        tr('services.rideMessages.provideRideIdAfterCommand', { commandName: 'resumeride' })
+        tr('services.rideMessages.provideRideIdAfterCommand', { commandName: 'resumeride' }),
+        { parse_mode: 'HTML' }
       );
       expect(mockRideService.resumeRide).not.toHaveBeenCalled();
     });
@@ -68,10 +69,26 @@ describe.each(['en', 'ru'])('ResumeRideCommandHandler (%s)', (language) => {
       mockRideMessagesService.extractRideId.mockReturnValue({ rideId: '456', error: null });
       mockRideService.getRide.mockResolvedValue({ id: '456', createdBy: 123, cancelled: false });
 
+      mockRideService.resumeRide.mockRejectedValue(Object.assign(new Error('already_in_state'), { code: 'already_in_state' }));
       await handler.handle(mockCtx);
 
       expect(mockCtx.reply).toHaveBeenCalledWith(tr('commands.resume.notCancelled'));
-      expect(mockRideService.resumeRide).not.toHaveBeenCalled();
+      expect(mockRideService.resumeRide).toHaveBeenCalledWith('456', 123);
+    });
+
+    it('blocks resuming an archived ride', async () => {
+      mockRideMessagesService.extractRideId.mockReturnValue({ rideId: '456', error: null });
+      mockRideService.getRide.mockResolvedValue({
+        id: '456', createdBy: 123, cancelled: true, date: new Date(Date.now() - 60 * 60 * 1000)
+      });
+
+      mockRideService.resumeRide.mockRejectedValue(Object.assign(new Error('ride_archived'), { code: 'ride_archived' }));
+      await handler.handle(mockCtx);
+
+      expect(mockCtx.reply).toHaveBeenCalledWith(
+        tr('commands.stateChange.rideArchived', { action: tr('commands.common.verbs.resume'), hours: 1 })
+      );
+      expect(mockRideService.resumeRide).toHaveBeenCalledWith('456', 123);
     });
 
     it('resumes ride and reports update count', async () => {

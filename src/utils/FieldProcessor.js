@@ -1,10 +1,14 @@
+import { parseMeetingPoints, meetingPointsToInput } from './start-points.js';
+import { BOOLEAN_RIDE_SETTING_NAMES } from '../models/ride-settings.js';
 import { parseDateTimeInput } from './date-input-parser.js';
 import { parseDuration } from './duration-parser.js';
 import { normalizeCategory, DEFAULT_CATEGORY } from './category-utils.js';
-import { parseSpeedInput } from './speed-utils.js';
+import { parseSpeedField, speedInputError } from './pace-groups.js';
 import { parseRouteEntries } from './route-links.js';
 import { config } from '../config.js';
 import { t } from '../i18n/index.js';
+import { parseParticipantLimit } from './participant-limit.js';
+import { parseTelegramChatLink } from './telegram-chat-link.js';
 
 /**
  * Utility class for processing ride field parameters
@@ -47,11 +51,11 @@ export class FieldProcessor {
     
     for (const [paramName, prefix] of [['speed', 'speed'], ['cruisingSpeed', 'cruisingSpeed']]) {
       if (params[paramName] === undefined) continue;
-      const speedResult = this.processSpeedField(params[paramName], isUpdate, prefix);
-      if (speedResult === null) {
-        return { data: null, error: this.translateSpeedError(language, paramName) };
+      const speedResult = parseSpeedField(params[paramName], prefix, isUpdate);
+      if (speedResult.error) {
+        return { data: null, error: speedInputError(paramName, speedResult, language) };
       }
-      Object.assign(result.data, speedResult);
+      Object.assign(result.data, this.processSpeedField(params[paramName], isUpdate, prefix));
     }
     
     // Process route
@@ -75,10 +79,35 @@ export class FieldProcessor {
       }
     }
     
+    if (params.meet !== undefined) {
+      const parsed = parseMeetingPoints(isUpdate && params.meet === '-' ? '' : params.meet);
+      if (parsed.error) return { data: null, error: t(language || config.i18n.defaultLanguage, `startPoints.${parsed.error}`) };
+      result.data.meetingPoint = meetingPointsToInput(parsed.points);
+      result.data.meetingPoints = parsed.points;
+    }
+
     // Process simple text fields
     this.processTextFields(params, result.data, isUpdate);
 
+    if (params.chat !== undefined) {
+      if (isUpdate && params.chat === '-') {
+        result.data.chat = '';
+      } else {
+        const chatResult = parseTelegramChatLink(params.chat);
+        if (chatResult.error) {
+          const key = chatResult.error === 'tooLong' ? 'chatTooLong' : 'chatInvalid';
+          return { data: null, error: this.translateChatError(language, key) };
+        }
+        result.data.chat = chatResult.link;
+      }
+    }
+
     this.processBooleanSettings(params, result.data);
+
+    const participantLimitResult = this.processParticipantLimitSetting(params, result.data, language);
+    if (participantLimitResult.error) {
+      return { data: null, error: participantLimitResult.error };
+    }
 
     return result;
   }
@@ -90,7 +119,7 @@ export class FieldProcessor {
    * @param {Object} data
    */
   static processBooleanSettings(params, data) {
-    ['notifyParticipation', 'allowReposts'].forEach(settingName => {
+    BOOLEAN_RIDE_SETTING_NAMES.forEach(settingName => {
       const value = params.settings?.[settingName] ?? params[`settings.${settingName}`];
       if (value !== undefined) {
         data.settings = {
@@ -99,6 +128,34 @@ export class FieldProcessor {
         };
       }
     });
+  }
+
+  /**
+   * Process a participant-limit setting from dotted or structured input.
+   * @param {Object} params
+   * @param {Object} data
+   * @param {string} language
+   * @returns {{error: string|null}}
+   */
+  static processParticipantLimitSetting(params, data, language) {
+    const value = params.settings?.participantLimit ?? params['settings.participantLimit'];
+    if (value === undefined) return { error: null };
+
+    const participantLimit = parseParticipantLimit(value);
+    if (participantLimit === null) {
+      return {
+        error: t(language || config.i18n.defaultLanguage, 'params.validation.participantLimitInvalid', {}, {
+          fallbackLanguage: config.i18n.fallbackLanguage,
+          withMissingMarker: config.isDev
+        })
+      };
+    }
+
+    data.settings = {
+      ...(data.settings || {}),
+      participantLimit
+    };
+    return { error: null };
   }
 
   /**
@@ -154,27 +211,15 @@ export class FieldProcessor {
    * @returns {Object} - Object with speedMin and/or speedMax properties
    */
   static processSpeedField(value, isUpdate, prefix = 'speed') {
-    const minKey = `${prefix}Min`;
-    const maxKey = `${prefix}Max`;
-    if (isUpdate && value === '-') {
-      return { [minKey]: null, [maxKey]: null };
+    const result = parseSpeedField(value, prefix, isUpdate);
+    if (result.error) return null;
+    if (!isUpdate && !result.data[`${prefix}Groups`].length) {
+      delete result.data[`${prefix}Groups`];
+      for (const key of [`${prefix}Min`, `${prefix}Max`]) {
+        if (result.data[key] === null) delete result.data[key];
+      }
     }
-
-    const parsed = parseSpeedInput(value);
-    if (!parsed) return null;
-
-    const result = {};
-    if ('speedMin' in parsed) result[minKey] = parsed.speedMin;
-    if ('speedMax' in parsed) result[maxKey] = parsed.speedMax;
-
-    // On update, explicitly null out whichever bound was not specified,
-    // so switching forms (e.g. range → average) clears the old value.
-    if (isUpdate) {
-      if (!(minKey in result)) result[minKey] = null;
-      if (!(maxKey in result)) result[maxKey] = null;
-    }
-
-    return result;
+    return result.data;
   }
   
   /**
@@ -184,15 +229,13 @@ export class FieldProcessor {
    * @param {boolean} isUpdate - Whether this is an update operation
    */
   static processTextFields(params, data, isUpdate) {
-    const textFields = ['title', 'meet', 'info', 'organizer', 'category'];
+    const textFields = ['title', 'info', 'organizer', 'category'];
     textFields.forEach(field => {
       if (params[field] !== undefined) {
         if (isUpdate && params[field] === '-') {
           // Clear field value for updates
           if (field === 'category') {
             data[field] = DEFAULT_CATEGORY;
-          } else if (field === 'meet') {
-            data.meetingPoint = '';
           } else if (field === 'info') {
             data.additionalInfo = '';
           } else {
@@ -202,8 +245,6 @@ export class FieldProcessor {
           // Set field value
           if (field === 'category') {
             data[field] = normalizeCategory(params[field]);
-          } else if (field === 'meet') {
-            data.meetingPoint = params[field];
           } else if (field === 'info') {
             data.additionalInfo = params[field];
           } else {
@@ -223,6 +264,19 @@ export class FieldProcessor {
 
   static translateSpeedError(language, paramName) {
     return t(language || config.i18n.defaultLanguage, `params.validation.${paramName}Invalid`, {}, {
+      fallbackLanguage: config.i18n.fallbackLanguage,
+      withMissingMarker: config.isDev
+    });
+  }
+
+  /**
+   * Translate a chat-link validation error.
+   * @param {string} language
+   * @param {'chatInvalid'|'chatTooLong'} key
+   * @returns {string}
+   */
+  static translateChatError(language, key) {
+    return t(language || config.i18n.defaultLanguage, `params.validation.${key}`, {}, {
       fallbackLanguage: config.i18n.fallbackLanguage,
       withMissingMarker: config.isDev
     });

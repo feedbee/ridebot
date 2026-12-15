@@ -21,11 +21,14 @@
  * @typedef {Object} RideSettings
  * @property {boolean} notifyParticipation
  * @property {boolean} allowReposts
+ * @property {boolean} requireParticipationApproval
+ * @property {number} participantLimit
  */
 
 /**
  * @typedef {Object} Ride
  * @property {string} id
+ * @property {Array<{userId: number, chatId: number, messageId: number}>} [applicationMessages]
  * @property {RideMessage[]} messages
  * @property {string} title
  * @property {string} [category]
@@ -42,6 +45,10 @@
  * @property {number} [speedMax]
  * @property {number} [cruisingSpeedMin]
  * @property {number} [cruisingSpeedMax]
+ * @property {string[]} [meetingPoints] - Optional multiple meeting points
+ * @property {Array<{min: number|null, max: number|null}>} [speedGroups]
+ * @property {Array<{min: number|null, max: number|null}>} [cruisingSpeedGroups]
+ * @property {string} [chat] - Normalized Telegram coordination chat or invite link
  * @property {string} [additionalInfo]
  * @property {string} [additionalInfoHtml]
  * @property {boolean} [cancelled]
@@ -62,6 +69,8 @@
  * @property {string} [firstName]
  * @property {string} [lastName]
  * @property {Date} createdAt
+ * @property {string} [startPoint] - Selected S1–S5; joined/thinking only
+ * @property {string} [paceGroup] - Selected letter A–E; joined/thinking only
  */
 
 /**
@@ -82,6 +91,8 @@
  * @property {Object} rideDefaults
  * @property {boolean} rideDefaults.notifyParticipation
  * @property {boolean} rideDefaults.allowReposts
+ * @property {boolean} rideDefaults.requireParticipationApproval
+ * @property {number} rideDefaults.participantLimit
  * @property {'all'|'membership'} [participationNotificationLevel]
  */
 
@@ -106,10 +117,15 @@ export class StorageInterface {
     throw new Error('Not implemented');
   }
 
+  /** Change cancellation only for an active ride; report archival or an unchanged state. */
+  async setRideCancelledIfActive(rideId, cancelled, userId) {
+    throw new Error('Not implemented');
+  }
+
   /**
-   * Update an existing ride
+   * Update an existing ride. Settings are field patches, not replacement snapshots.
    * @param {string} rideId
-   * @param {Partial<Omit<Ride, 'id' | 'createdAt'>>} updates
+   * @param {Partial<Omit<Ride, 'id' | 'createdAt' | 'settings'>> & {settings?: Partial<RideSettings>}} updates
    * @returns {Promise<Ride>}
    */
   async updateRide(rideId, updates) {
@@ -125,15 +141,72 @@ export class StorageInterface {
     throw new Error('Not implemented');
   }
 
+  /**
+   * Atomically append one tracked announcement.
+   * @param {string} rideId
+   * @param {RideMessage} message
+   * @returns {Promise<Ride>}
+   */
+  async addRideMessage(rideId, message) {
+    throw new Error('Not implemented');
+  }
+
+  /** Atomically remove tracked messages by chat and message ID.
+   * @param {string} rideId
+   * @param {Array<Pick<RideMessage, 'chatId'|'messageId'>>} messages
+   * @returns {Promise<Ride>}
+   */
+  async removeRideMessages(rideId, messages) {
+    throw new Error('Not implemented');
+  }
+
 
   /**
    * Set user participation state for a ride
    * @param {string} rideId - Ride ID
    * @param {'joined'|'thinking'|'skipped'} state - Participation state
    * @param {Participant} participantProfile - Participant data
-   * @returns {Promise<{ride: Ride}>} - Updated ride
+   * @returns {Promise<{status: 'changed'|'already_in_state'|'participant_limit_reached', ride: Ride, previousState: 'joined'|'thinking'|'skipped'|null}>}
    */
   async setParticipation(rideId, state, participantProfile) {
+    throw new Error('Not implemented');
+  }
+
+  /** Atomically set participation while the ride remains active and in the expected approval mode. */
+  async setParticipationForRideMode(rideId, state, participantProfile, requireParticipationApproval, expectedState) {
+    throw new Error('Not implemented');
+  }
+
+  /**
+   * Atomically change participation only when the user is in the expected state.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {'joined'|'thinking'|'skipped'} expectedState
+   * @param {'joined'|'thinking'|'skipped'} targetState
+   * @param {Participant} participantProfile
+   * @returns {Promise<{status: 'changed'|'participant_limit_reached', ride: Ride, previousState: string}|null>}
+   */
+  async setParticipationIfCurrent(rideId, userId, expectedState, targetState, participantProfile) {
+    throw new Error('Not implemented');
+  }
+
+  /** Conditionally select a current group for a joined/thinking user on an active ride.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<{status: string, ride?: Ride}>}
+   */
+  async setPaceGroup(rideId, userId, group) {
+    throw new Error('Not implemented');
+  }
+
+  /** Select a start point for a participating user.
+   * @param {string} rideId
+   * @param {number} userId
+   * @param {string} group
+   * @returns {Promise<Object>}
+   */
+  async setStartPoint(rideId, userId, group) {
     throw new Error('Not implemented');
   }
 
@@ -162,6 +235,22 @@ export class StorageInterface {
    * @returns {Promise<boolean>}
    */
   async deleteRide(rideId) {
+    throw new Error('Not implemented');
+  }
+
+  /** Track a moderation request independently of announcements.
+   * @param {string} rideId
+   * @param {{userId: number, chatId: number, messageId: number}} message
+   */
+  async addApplicationMessage(rideId, message) {
+    throw new Error('Not implemented');
+  }
+
+  /** Remove one tracked moderation request.
+   * @param {string} rideId
+   * @param {{chatId: number, messageId: number}} message
+   */
+  async removeApplicationMessage(rideId, message) {
     throw new Error('Not implemented');
   }
 
@@ -227,11 +316,12 @@ export class StorageInterface {
   }
 
   /**
-   * Create or update a persisted user record.
+   * Create or update a persisted user record. Settings and ride defaults are field patches.
    * @param {Partial<UserEntity> & { userId: number }} user
+   * @param {{initializeRideDefaults?: RideSettings}} [options]
    * @returns {Promise<UserEntity>}
    */
-  async upsertUser(user) {
+  async upsertUser(user, options = {}) {
     throw new Error('Not implemented');
   }
 } 

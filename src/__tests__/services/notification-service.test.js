@@ -5,6 +5,7 @@
 import { jest } from '@jest/globals';
 import { NotificationService } from '../../services/NotificationService.js';
 import { t } from '../../i18n/index.js';
+import { MemoryStorage } from '../../storage/memory.js';
 import { config } from '../../config.js';
 
 const tr = (key, params = {}) =>
@@ -40,6 +41,97 @@ describe('NotificationService', () => {
 
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  it('sends an application immediately even when ordinary notifications are disabled', async () => {
+    const silentRide = { ...ride, settings: { notifyParticipation: false, requireParticipationApproval: true } };
+
+    await service.sendApplicationNotification(silentRide, participant, mockApi);
+
+    expect(mockApi.sendMessage).toHaveBeenCalledWith(
+      ride.createdBy,
+      expect.stringContaining('Alice Smith'),
+      expect.objectContaining({
+        reply_markup: expect.objectContaining({ inline_keyboard: expect.any(Array) })
+      })
+    );
+    expect(mockSettingsService.getParticipationNotificationLevel).not.toHaveBeenCalled();
+  });
+
+  it('keeps request tracking across service restarts and isolates other applicants', async () => {
+    const storage = new MemoryStorage();
+    const persisted = await storage.createRide(ride);
+    const api = { sendMessage: jest.fn().mockResolvedValue({ message_id: 10 }), deleteMessage: jest.fn().mockResolvedValue(true) };
+    await new NotificationService(mockSettingsService, storage).sendApplicationNotification(persisted, participant, api);
+    await storage.addApplicationMessage(persisted.id, { userId: 300, chatId: 100, messageId: 11 });
+    await new NotificationService(mockSettingsService, storage).deleteApplicationNotifications(await storage.getRide(persisted.id), 200, api);
+    expect(api.deleteMessage).toHaveBeenCalledWith(100, 10);
+    expect((await storage.getRide(persisted.id)).applicationMessages).toEqual([{ userId: 300, chatId: 100, messageId: 11 }]);
+  });
+
+  it('retains tracking when Telegram deletion fails without failing participation', async () => {
+    const storage = new MemoryStorage();
+    const persisted = await storage.createRide(ride);
+    const message = { userId: 200, chatId: 100, messageId: 10 };
+    await storage.addApplicationMessage(persisted.id, message);
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await new NotificationService(mockSettingsService, storage).deleteApplicationNotifications(await storage.getRide(persisted.id), 200, {
+        deleteMessage: jest.fn().mockRejectedValue(new Error('Telegram unavailable'))
+      });
+      expect((await storage.getRide(persisted.id)).applicationMessages).toEqual([message]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('notifies an excluded participant immediately regardless of notification settings and escapes the title', async () => {
+    const silentRide = { ...ride, title: 'Ride <&>', settings: { notifyParticipation: false } };
+    mockSettingsService.getParticipationNotificationLevel.mockResolvedValue('off');
+    await service.sendParticipationCancelledNotification(silentRide, participant.userId, mockApi);
+    expect(mockApi.sendMessage).toHaveBeenCalledWith(participant.userId,
+      tr('commands.notifications.participationCancelled', { title: 'Ride &lt;&amp;&gt;', rideId: ride.id }),
+      { parse_mode: 'HTML' });
+    expect(mockSettingsService.getParticipationNotificationLevel).not.toHaveBeenCalled();
+  });
+
+  it('cancels a pending creator notification when participation is cancelled by the creator', async () => {
+    service.scheduleParticipationNotification(ride, participant, null, 'joined', mockApi);
+    await service.sendParticipationCancelledNotification(ride, participant.userId, mockApi);
+    await jest.runAllTimersAsync();
+    expect(mockApi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockApi.sendMessage.mock.calls[0][0]).toBe(participant.userId);
+  });
+
+  it('ignores a failure to deliver the cancellation notification', async () => {
+    mockApi.sendMessage.mockRejectedValue({ error_code: 403, description: 'Bot blocked' });
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await expect(service.sendParticipationCancelledNotification(ride, participant.userId, mockApi)).resolves.toBeUndefined();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('sends application decisions directly to the applicant', async () => {
+    await service.sendApplicationDecisionNotification(ride, participant.userId, 'accepted', mockApi);
+
+    expect(mockApi.sendMessage).toHaveBeenCalledWith(
+      participant.userId,
+      expect.stringContaining(ride.title),
+      { parse_mode: 'HTML' }
+    );
+  });
+
+  it('cancels a pending ordinary notification when a new application is sent', async () => {
+    service.scheduleParticipationNotification(ride, participant, 'joined', 'skipped', mockApi);
+
+    await service.sendApplicationNotification(ride, participant, mockApi);
+    await jest.runAllTimersAsync();
+
+    expect(mockApi.sendMessage).toHaveBeenCalledTimes(1);
+    expect(mockApi.sendMessage.mock.calls[0][0]).toBe(ride.createdBy);
+    expect(mockApi.sendMessage.mock.calls[0][2]).toHaveProperty('reply_markup');
   });
 
   describe('scheduleParticipationNotification', () => {

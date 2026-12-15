@@ -1,3 +1,4 @@
+import { getMeetingPoints } from '../utils/start-points.js';
 import { BaseCommandHandler } from './BaseCommandHandler.js';
 import { DEFAULT_CATEGORY } from '../utils/category-utils.js';
 import { getRideRoutes } from '../utils/route-links.js';
@@ -25,7 +26,7 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
     const { ride, error } = await this.extractRideWithCreatorCheck(ctx, 'commands.update.onlyCreator');
     
     if (error) {
-      await ctx.reply(error);
+      await this.replyWithCodeExamples(ctx, error);
       return;
     }
 
@@ -71,13 +72,17 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
       datetime: ride.date,
       meetingPoint: ride.meetingPoint,
       meetingPointHtml: ride.meetingPointHtml,
+      meetingPoints: getMeetingPoints(ride),
       routes: getRideRoutes(ride),
       distance: ride.distance,
       duration: ride.duration,
+      speedGroups: ride.speedGroups,
+      cruisingSpeedGroups: ride.cruisingSpeedGroups,
       speedMin: ride.speedMin,
       speedMax: ride.speedMax,
       cruisingSpeedMin: ride.cruisingSpeedMin,
       cruisingSpeedMax: ride.cruisingSpeedMax,
+      chat: ride.chat,
       additionalInfo: ride.additionalInfo,
       additionalInfoHtml: ride.additionalInfoHtml
     };

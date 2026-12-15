@@ -26,6 +26,8 @@ export class RideMessagesService {
   constructor(rideService, messageFormatter) {
     this.rideService = rideService;
     this.messageFormatter = messageFormatter;
+    /** @type {Map<string, Promise<Object>>} */
+    this.rideUpdates = new Map();
   }
 
   translate(language, key, params = {}) {
@@ -101,7 +103,7 @@ export class RideMessagesService {
       const callbackData = message.reply_to_message.reply_markup?.inline_keyboard
         ?.flat()
         .map(button => button.callback_data)
-        .find(data => /^(?:join|thinking|skip|rideowner:\w+):\w+$/.test(data || ''));
+        .find(data => /^(?:join|thinking|apply|skip|rideowner:\w+):\w+$/.test(data || ''));
       const callbackRideId = callbackData?.match(/:([A-Za-z0-9_]+)$/)?.[1];
       if (callbackRideId) {
         return { rideId: callbackRideId, error: null };
@@ -130,6 +132,47 @@ export class RideMessagesService {
     return { 
       rideId: null, 
       error: this.translate(language, 'services.rideMessages.provideRideIdAfterCommand', { commandName })
+    };
+  }
+
+  /**
+   * Delete selected announcements and remove deleted or already missing entries from tracking.
+   * @param {Object} ride
+   * @param {Object} api - Telegram API client
+   * @param {Array<Object>} targets
+   * @returns {Promise<{deletedCount: number, unavailableCount: number, failedCount: number}>}
+   */
+  async unshareRideMessages(ride, api, targets) {
+    let deletedCount = 0;
+    let unavailableCount = 0;
+    const removed = [];
+
+    for (const message of targets) {
+      try {
+        await api.deleteMessage(message.chatId, message.messageId);
+        deletedCount++;
+        removed.push(message);
+      } catch (error) {
+        if (error.description?.includes('message to delete not found')) {
+          unavailableCount++;
+          removed.push(message);
+        } else {
+          console.error(`Error unsharing ride message in chat ${message.chatId}:`, error);
+        }
+      }
+    }
+
+    if (removed.length > 0) {
+      await this.rideService.removeRideMessages(ride.id, removed.map(message => ({
+        chatId: message.chatId,
+        messageId: message.messageId
+      })));
+    }
+
+    return {
+      deletedCount,
+      unavailableCount,
+      failedCount: targets.length - removed.length
     };
   }
 
@@ -194,9 +237,7 @@ export class RideMessagesService {
       }
 
       // Update the ride with the message info in the messages array
-      const updatedRide = await this.rideService.updateRide(ride.id, {
-        messages: [...(ride.messages || []), messageData]
-      });
+      const updatedRide = await this.rideService.addRideMessage(ride.id, messageData);
 
       return {
         sentMessage,
@@ -252,9 +293,7 @@ export class RideMessagesService {
       messageData.messageThreadId = destination.messageThreadId;
     }
 
-    const updatedRide = await this.rideService.updateRide(ride.id, {
-      messages: [...(ride.messages || []), messageData]
-    });
+    const updatedRide = await this.rideService.addRideMessage(ride.id, messageData);
     return { sentMessage, updatedRide };
   }
 
@@ -290,17 +329,7 @@ export class RideMessagesService {
         }
       }
 
-      const messages = [...(updatedRide.messages || [])];
-      const messageIndex = messages.findIndex(candidate =>
-        candidate.chatId === message.chatId &&
-        candidate.messageId === message.messageId &&
-        (candidate.messageThreadId ?? null) === (message.messageThreadId ?? null)
-      );
-
-      if (messageIndex !== -1) {
-        messages.splice(messageIndex, 1);
-        updatedRide = await this.rideService.updateRide(ride.id, { messages });
-      }
+      updatedRide = await this.rideService.removeRideMessages(ride.id, [message]);
       removedCount++;
     }
 
@@ -311,19 +340,45 @@ export class RideMessagesService {
    * Update all messages for a ride across all chats
    * @param {Object} ride - Ride object
    * @param {import('grammy').Context} ctx - Grammy context
-   * @returns {Promise<{success: boolean, updatedCount: number, removedCount: number}>} - Result of the update operation
+   * @returns {Promise<{success: boolean, updatedCount: number, removedCount: number, failedCount?: number, error?: string}>} - Transient failures retain tracking and report unsuccessful propagation.
    */
   async updateRideMessages(ride, ctx) {
+    const previous = this.rideUpdates.get(ride.id) || Promise.resolve();
+    const pending = previous.catch(() => {}).then(async () => {
+      // Mutations and their Telegram side effects can finish out of order.
+      // Read inside the queue so every caller renders the latest persisted ride.
+      const currentRide = await this.rideService.getRide(ride.id);
+      if (!currentRide) return { success: true, updatedCount: 0, removedCount: 0 };
+      return this.performRideMessageUpdate(currentRide, ctx);
+    });
+    this.rideUpdates.set(ride.id, pending);
+    try {
+      return await pending;
+    } catch (error) {
+      console.error('Error loading ride for announcement update:', error);
+      return { success: false, updatedCount: 0, removedCount: 0, error: error.message };
+    } finally {
+      if (this.rideUpdates.get(ride.id) === pending) this.rideUpdates.delete(ride.id);
+    }
+  }
+
+  /** Render and propagate a current ride while its announcement queue is held.
+   * @param {Object} ride - Fresh persisted snapshot
+   * @param {import('grammy').Context} ctx
+   * @returns {Promise<Object>} - Propagation outcome
+   */
+  async performRideMessageUpdate(ride, ctx) {
     // If no messages to update, return early
     if (!ride.messages || ride.messages.length === 0) {
       return { success: true, updatedCount: 0, removedCount: 0 };
     }
 
+    let updatedCount = 0;
+    let removedCount = 0;
+    let failedCount = 0;
+    let lastError;
     try {
       const participation = ride.participation || { joined: [], thinking: [], skipped: [] };
-      
-      let updatedCount = 0;
-      let removedCount = 0;
       const messagesToRemove = [];
       
       // Update all messages for this ride
@@ -368,42 +423,35 @@ export class RideMessagesService {
               messageError.description.includes('message to edit not found') ||
               messageError.description.includes('bot was blocked by the user') ||
               messageError.description.includes('chat not found') ||
-              messageError.description.includes('user is deactivated') ||
-              messageError.description.includes('not enough rights')
+              messageError.description.includes('user is deactivated')
           )) {
             // Mark this message for removal from the tracking array
             messagesToRemove.push(messageInfo);
             removedCount++;
+          } else {
+            failedCount++;
+            lastError = messageError.description || messageError.message || 'Unknown error';
           }
         }
       }
       
       // Remove messages that couldn't be updated from the tracking array
       if (messagesToRemove.length > 0) {
-        // Filter out messages that should be removed
-        const updatedMessages = ride.messages.filter(msg => 
-          !messagesToRemove.some(toRemove => 
-            toRemove.chatId === msg.chatId && 
-            toRemove.messageId === msg.messageId && 
-            toRemove.messageThreadId === msg.messageThreadId
-          )
-        );
-        
-        // Update the ride with the filtered messages array
-        await this.rideService.updateRide(ride.id, { messages: updatedMessages });
+        await this.rideService.removeRideMessages(ride.id, messagesToRemove);
       }
       
       return { 
-        success: true, 
+        success: failedCount === 0,
         updatedCount, 
-        removedCount 
+        removedCount,
+        ...(failedCount > 0 ? { failedCount, error: lastError } : {})
       };
     } catch (error) {
       console.error('Error updating ride messages:', error);
       return { 
         success: false, 
-        updatedCount: 0, 
-        removedCount: 0, 
+        updatedCount,
+        removedCount,
         error: error.message || 'Unknown error' 
       };
     }

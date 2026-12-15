@@ -4,6 +4,9 @@ This directory contains the project documents that agents and contributors shoul
 
 ## Core Guidance
 
+- [`logging.md`](./logging.md)
+  - Structured application logs, severity levels, exception serialization, and conversation-log compatibility.
+
 - [`coding-preferences.md`](./coding-preferences.md)
   - Captures project coding preferences and implementation constraints in an agent-friendly form.
 - [`layer-responsibilities.md`](./layer-responsibilities.md)
@@ -12,6 +15,11 @@ This directory contains the project documents that agents and contributors shoul
   - Defines the testing strategy, test layering, and expectations for new and changed behavior.
 - [`changelog.md`](./changelog.md)
   - Product-facing release history grouped by version, using Git tag creation dates.
+- [`pace-groups.md`](./pace-groups.md)
+  - Current speed-group input, participation, persistence, and editing rules.
+
+- [`start-points.md`](./start-points.md)
+  - Meeting-point input, selection, rendering, and editing rules.
 
 ## Specifications And Change Design
 

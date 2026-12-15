@@ -7,6 +7,7 @@
  */
 
 import { RideWizard } from '../../wizard/RideWizard.js';
+import { MessageFormatter } from '../../formatters/MessageFormatter.js';
 import { jest } from '@jest/globals';
 import { t } from '../../i18n/index.js';
 
@@ -84,15 +85,24 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       createRideMessage: jest.fn().mockResolvedValue(true),
       updateRideMessages: jest.fn().mockResolvedValue(true)
     };
-    wizard = new RideWizard(storage, {
+    const rideService = {
       createRide: jest.fn((data) => storage.createRide(data)),
+      createRideContent: jest.fn(async (data) => ({
+        ride: await rideService.createRide(data),
+        error: null
+      })),
+      updateRideContent: jest.fn(async (id, data) => ({
+        ride: await storage.updateRide(id, data),
+        error: null
+      })),
       resolveCreateOrganizer: jest.fn((organizer, profile) => {
         if (['я', 'me', 'myself'].includes(organizer?.trim().toLowerCase())) {
           return `${profile.firstName} ${profile.lastName} (@${profile.username})`;
         }
         return organizer || `${profile.firstName} ${profile.lastName} (@${profile.username})`;
       })
-    }, mockMessageFormatter, mockRideMessagesService);
+    };
+    wizard = new RideWizard(storage, rideService, mockMessageFormatter, mockRideMessagesService);
   });
 
   describe('buildPreviewRideObject', () => {
@@ -112,6 +122,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
           speedMax: 28,
           cruisingSpeedMin: 29,
           cruisingSpeedMax: 32,
+          chat: 'https://t.me/example_chat',
           additionalInfo: 'Bring lights',
           // extra wizard-only keys that should NOT appear in result
           chatId: 456,
@@ -136,6 +147,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
         speedMax: 28,
         cruisingSpeedMin: 29,
         cruisingSpeedMax: 32,
+        chat: 'https://t.me/example_chat',
         additionalInfo: 'Bring lights',
         additionalInfoHtml: null
       });
@@ -221,6 +233,23 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       expect(prompt.parse_mode).toBeUndefined();
     });
 
+    it('preserves a multiline meeting point in both sent and edited Rich previews', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      wizard.messageFormatter = new MessageFormatter();
+      await wizard.startWizard(ctx, {
+        title: 'Morning Ride',
+        meetingPoint: 'Park & square\nNear <entrance>'
+      });
+
+      const state = wizard.wizardStates.get(wizard.getWizardStateKey(123, 456));
+      await wizard.updatePreviewMessage(ctx, state);
+
+      for (const preview of [ctx._test.messages[0], ctx._test.editedMessages.at(-1)]) {
+        expect(preview.parse_mode).toBeUndefined();
+        expect(preview.text.html ?? preview.text).toContain('Park &amp; square<br>Near &lt;entrance&gt;');
+      }
+    });
+
     it('updates preview after entering title', async () => {
       const ctx = createMockContext(123, 456, 'private', language);
       await wizard.startWizard(ctx);
@@ -301,7 +330,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       await wizard.handleWizardAction(ctx); // skip organizer
       ctx.message = { text: 'tomorrow at 6pm', message_id: 11 };
       await wizard.handleWizardInput(ctx); // date
-      for (let i = 0; i < 7; i++) {
+      for (let i = 0; i < 8; i++) {
         ctx.match = ['wizard:skip', 'skip'];
         await wizard.handleWizardAction(ctx);
       }

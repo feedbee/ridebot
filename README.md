@@ -9,7 +9,7 @@ A Telegram bot for organizing bike rides within multiple chats. The bot allows u
   - Title
   - Category (Road Ride, Gravel Ride, Mountain Bike Ride, etc.)
   - Optional meeting point
-  - Optional route links with optional labels (Strava, RideWithGPS, Komoot, Garmin, or any other URL)
+  - Optional route links with optional labels (Strava, RideWithGPS, Komoot, Garmin, GetGPX, or any other URL)
   - Optional distance
   - Optional estimated riding time
   - Optional speed expectations
@@ -140,7 +140,9 @@ To update an existing ride via AI dialog:
 /airide #rideId move to next Saturday and add route links
 ```
 
-> **Note:** `/airide` is only available in private chat with the bot. Requires `ANTHROPIC_API_KEY` to be set.
+> **Note:** `/airide` is only available in private chat with the bot. Set `GEMINI_API_KEY` to use Google Gemini or `ANTHROPIC_API_KEY` to use Claude.
+
+For local diagnostics, run `npm run dev 2>&1 | rg --line-buffered '/airide'` and reproduce the error. Provider request failures are logged at error level with the HTTP status and timeout flag. Missing configuration and invalid model responses are logged as warnings. These logs omit API keys, prompts, and response bodies.
 
 ### Importing a Ride from Strava
 
@@ -151,7 +153,7 @@ To update an existing ride via AI dialog:
 Fetches the Strava club event and creates a ride automatically. The following fields are populated from the event:
 
 - **Title, date, meeting point, category** — directly from the event
-- **Routes** — from the attached route object; if there is no attached route, all known-provider links found in the event description are imported in discovery order (Strava, RideWithGPS, Komoot, Garmin)
+- **Routes** — from the attached route object; if there is no attached route, all known-provider links found in the event description are imported in discovery order (Strava, RideWithGPS, Komoot, Garmin, GetGPX)
 - **Distance and duration** — from the attached route if present; otherwise from the first found route link
 - **Cruising speed** — derived from speed-based pace groups; average moving speed is not inferred
 - **Organizer** — the Strava club name
@@ -197,7 +199,7 @@ Route input rules:
 - Use `route: URL` for an unlabeled route.
 - Use `route: Label | URL` for a labeled route.
 - The URL is always taken from the last `|`-separated segment, so `|` can be used inside the label.
-- If a label is omitted, the bot derives one when rendering: `Strava`, `Garmin`, `Komoot`, `RideWithGPS`, otherwise localized `Link` / `Ссылка`.
+- If a label is omitted, the bot derives one when rendering: `Strava`, `Garmin`, `Komoot`, `RideWithGPS`, `GetGPX`, otherwise localized `Link` / `Ссылка`.
 
 ### Updating a Ride
 
@@ -281,6 +283,12 @@ To post an existing ride to another chat:
 
 Use `/listrides` to see all rides you've created with pagination support.
 
+### Excluding Ride Participants
+
+Only the ride creator can use `/declineparticipant rideID`, or reply to a ride announcement with `/declineparticipant`, in private or group chats. Select a joined or thinking participant using the Exclude button next to their profile link. Names use the same format as announcements, prefixed with a status icon: 🚴 joined/accepted, 🤔 thinking, or 📝 pending application. The menu shows up to 20 participants per page and edits the same message when navigating. After each exclusion, the same menu refreshes so more participants can be excluded. Only Close, on its own row below pagination, removes the menu. The user’s command message is retained.
+
+Exclusion moves the participant to Not participating (`skipped`), updates all announcements, and removes access to an attached group using the existing group ban behavior. It does not prohibit joining or applying again. Pending moderated application messages are cleaned up. In both modes, the excluded participant immediately receives a private notification that the ride creator cancelled their participation. This notification is independent of ordinary notification settings, replaces the application rejection notification for this command, and delivery failure does not undo exclusion. Archived and cancelled rides cannot be changed.
+
 ### Listing Ride Participants
 
 Use `/listparticipants rideID` to see all participants for a specific ride. This command shows all participants without the truncation limit applied to regular ride messages, organized by participation state (Joined, Thinking, Not interested).
@@ -314,6 +322,7 @@ The bot supports route links from:
 - RideWithGPS
 - Komoot
 - Garmin
+- GetGPX (`https://getgpx.link/tracks/TRACK_ID`)
 
 Multiple route links are supported in command mode, wizard mode, AI mode, and Strava import. Route information (distance and estimated time) is automatically parsed from the first route link that provides those metrics.
 In the wizard, changing the route list refreshes previously auto-derived distance and duration when the new route provides those metrics.
@@ -362,17 +371,23 @@ The bot supports multiple ways to reference a ride:
 
 ## Development vs Production
 
-- Development mode uses in-memory storage and polling
-- Production mode uses MongoDB and webhooks
+- `NODE_ENV` controls development mode independently of storage and Telegram transport.
+- `STORAGE_DRIVER` selects `mongodb` (default) or `memory`. In-memory data is lost on restart.
+- `USE_WEBHOOK` selects webhooks (`true`) or polling (default).
+- For local development without MongoDB, run `STORAGE_DRIVER=memory npm run dev`.
 
 ## Environment Variables
 
 - `BOT_TOKEN`: Telegram bot token
-- `ANTHROPIC_API_KEY`: API key for Claude AI (required for `/airide`)
+- `GEMINI_API_KEY`: Google Gemini API key for `/airide`
+- `GEMINI_MODEL`: Optional Gemini model ID for `/airide`. Defaults to `gemini-3.8-flash`, which uses low thinking. Other models use their own thinking defaults and must support JSON responses.
+- `ANTHROPIC_API_KEY`: Anthropic API key for `/airide` (model `claude-haiku-4-5-20251001`)
+- `AIRIDE_PROVIDER`: Optional provider selection (`gemini` or `anthropic`). When unset, the bot uses Gemini if `GEMINI_API_KEY` is set and otherwise uses Anthropic if `ANTHROPIC_API_KEY` is set. An unknown provider or a missing key for the selected provider makes `/airide` unavailable. Each request goes only to the selected provider.
 - `STRAVA_CLIENT_ID`: Strava API client ID (required for `/fromstrava`)
 - `STRAVA_CLIENT_SECRET`: Strava API client secret (required for `/fromstrava`)
 - `STRAVA_REFRESH_TOKEN`: Strava OAuth refresh token (required for `/fromstrava`)
 - `WEBHOOK_DOMAIN`: Domain for webhook in production
+- `STORAGE_DRIVER`: Storage backend: `mongodb` (default) or `memory`; other values are rejected
 - `MONGODB_URI`: MongoDB connection string
 - `NODE_ENV`: Set to 'development' for dev mode
 - `USE_WEBHOOK`: Set to `true` to enable webhook mode (defaults to `false` for polling)

@@ -83,14 +83,27 @@ describe('RideParamsHelper', () => {
     });
 
     it('lets a repeated plain value replace both text and earlier formatting', () => {
-      const text = '/updateride #abc\nmeet: Bold gate\nmeet: Plain gate';
+      const text = '/updateride #abc\norganizer: Bold gate\norganizer: Plain gate';
       const result = RideParamsHelper.parseFormattedRideParams({
         text,
         entities: [{ type: 'bold', offset: text.indexOf('Bold gate'), length: 9 }]
       });
 
-      expect(result.params.meet).toBe('Plain gate');
+      expect(result.params.organizer).toBe('Plain gate');
       expect(result.formattedParams).toEqual({});
+    });
+
+    it('preserves formatting across multiple meeting points', () => {
+      const text = '/newride\nmeet: River gate\nmeet: Main square';
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text,
+        entities: [{ type: 'bold', offset: text.indexOf('River gate'), length: 10 }]
+      });
+      expect(result.params.meet).toEqual(['River gate', 'Main square']);
+      expect(result.formattedParams.meet).toEqual({
+        text: 'S1: River gate\nS2: Main square',
+        html: 'S1: <b>River gate</b><br>S2: Main square'
+      });
     });
   });
 
@@ -104,10 +117,12 @@ describe('RideParamsHelper', () => {
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('dist');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('duration');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('speed');
+      expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('chat');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('info');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('category');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('settings.notifyParticipation');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('settings.allowReposts');
+      expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('settings.requireParticipationApproval');
       expect(Object.keys(RideParamsHelper.VALID_PARAMS)).toContain('id');
     });
 
@@ -127,6 +142,7 @@ when: Sunday 9am
 meet: Coffee Shop
 route: https://example.com/route
 speed: 25-28
+chat: t.me/example_chat
 info: Bring water and snacks`;
       
       const { params, unknownParams } = RideParamsHelper.parseRideParams(text);
@@ -137,6 +153,7 @@ info: Bring water and snacks`;
         meet: 'Coffee Shop',
         route: ['https://example.com/route'],
         speed: '25-28',
+        chat: 't.me/example_chat',
         info: 'Bring water and snacks'
       });
       expect(unknownParams).toHaveLength(0);
@@ -218,13 +235,15 @@ Meet: Coffee Shop`;
     it('should parse dotted settings keys using their canonical casing', () => {
       const text = `/updateride
 settings.notifyParticipation: no
-settings.allowReposts: yes`;
+settings.allowReposts: yes
+settings.requireParticipationApproval: yes`;
 
       const { params, unknownParams } = RideParamsHelper.parseRideParams(text);
 
       expect(params).toEqual({
         'settings.notifyParticipation': 'no',
-        'settings.allowReposts': 'yes'
+        'settings.allowReposts': 'yes',
+        'settings.requireParticipationApproval': 'yes'
       });
       expect(unknownParams).toHaveLength(0);
     });
