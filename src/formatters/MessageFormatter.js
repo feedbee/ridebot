@@ -1,5 +1,5 @@
 import { formatGoogleMapsLinks } from '../utils/google-maps-links.js';
-import { getStartPoints, formatMeetingPoints } from '../utils/start-points.js';
+import { getMeetingPoints, getStartPoints, formatMeetingPoints } from '../utils/start-points.js';
 import { normalizeRichLists } from '../utils/rich-lists.js';
 import { formatSpeedField, getPaceGroups, groupParticipants } from '../utils/pace-groups.js';
 import { config } from '../config.js';
@@ -15,6 +15,27 @@ import * as cheerio from 'cheerio';
 
 function compactRideParagraphs(html) {
   return html.replace('</h3>\n<p>', '</h3>\n<p><br>').replace(/<\/p>\s*<p>/g, '<br><br>');
+}
+
+function renderRideMeetingPoints(ride) {
+  if (!ride.meetingPointHtml) return formatMeetingPoints(ride);
+
+  const points = getMeetingPoints(ride);
+  const html = TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint);
+  if (points.length <= 1) return html;
+
+  // Match HTML lines to the canonical S1/S2 text, including multiline points.
+  const lines = html.split('<br>');
+  let offset = 0;
+  const items = points.map((point, index) => {
+    const lineCount = point.split(/\r\n?|\n/).length;
+    const item = lines.slice(offset, offset + lineCount).join('<br>');
+    offset += lineCount;
+    const plain = `S${index + 1}: ${point}`;
+    const checked = TelegramRichText.renderStoredHtml(item, plain);
+    return `<li>${checked === item ? item : formatGoogleMapsLinks(plain).replace(/\r\n?|\n/g, '<br>')}</li>`;
+  });
+  return offset === lines.length ? `<ul>${items.join('')}</ul>` : formatMeetingPoints(ride);
 }
 
 function* truncationTokens(html) {
@@ -326,10 +347,7 @@ export class MessageFormatter {
     }
     if (ride.meetingPoint) {
       const multiple = getStartPoints(ride).length > 0;
-      const meetingPoint = ride.meetingPointHtml
-        ? TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint)
-        : formatMeetingPoints(ride);
-      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}:${multiple && !ride.meetingPointHtml ? '' : ' '}${meetingPoint}`);
+      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}:${multiple ? '' : ' '}${renderRideMeetingPoints(ride)}`);
     }
     const rideRouteLinks = this.renderRouteLinks(ride, language);
     if (rideRouteLinks) {
@@ -383,9 +401,11 @@ export class MessageFormatter {
       }
     }
     
+    // Normalize application-generated layout before inserting user blocks.
+    const finishLayout = html => normalizeRichLists(compactRideParagraphs(html))
+      .replace(additionalInfoBlockToken, () => additionalInfoBlock);
     if (options.preview) {
-      return compactRideParagraphs(`<h3>🚲 ${escapeRichText(ride.title)}</h3>\n${rideDetails}`)
-        .replace(additionalInfoBlockToken, () => additionalInfoBlock);
+      return finishLayout(`<h3>🚲 ${escapeRichText(ride.title)}</h3>\n${rideDetails}`);
     }
     // Add cancellation instructions if the ride is cancelled
     const cancelledInstructions = ride.cancelled
@@ -426,18 +446,7 @@ export class MessageFormatter {
       groupChatBlock,
       footerBlock: `<p>${calendarLine}🎫 #Ride #${escapeHtml(String(ride.id))}</p>`
     };
-    let message = this.translate('templates.ride', messageFields, language);
-
-    // Telegram renders adjacent Rich HTML paragraphs without the empty line that
-    // separated these groups in regular messages. Keep the body in one paragraph
-    // and express every visual gap explicitly with two line breaks.
-    message = compactRideParagraphs(message);
-
-    if (additionalInfoBlock) {
-      message = message.replace(additionalInfoBlockToken, () => additionalInfoBlock);
-    }
-    
-    return normalizeRichLists(message);
+    return finishLayout(this.translate('templates.ride', messageFields, language));
   }
 
   /**

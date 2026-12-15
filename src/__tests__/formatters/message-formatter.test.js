@@ -240,6 +240,22 @@ describe('MessageFormatter', () => {
   });
   
   describe('formatRideMessage', () => {
+    it('keeps multiline formatted starting points in a native list in previews and announcements', () => {
+      const ride = {
+        id: 'abc', title: 'Ride', date: new Date(),
+        meetingPoint: 'S1: River gate\nNorth side\nS2: Main square',
+        meetingPoints: ['River gate\nNorth side', 'Main square'],
+        meetingPointHtml: 'S1: <b>River gate</b>\nNorth side<br>S2: <i>Main square</i>'
+      };
+      const outputs = [
+        messageFormatter.formatRidePreview(ride, 'en', { rich: true }),
+        messageFormatter.formatRideMessage(ride, null, { lang: 'en' })
+      ];
+      for (const html of outputs) {
+        expect(html).toContain('</p><ul><li>S1: <b>River gate</b><br>North side</li><li>S2: <i>Main square</i></li></ul>');
+        expect(html).not.toMatch(/<p>(?:(?!<\/p>)[\s\S])*<ul>/);
+      }
+    });
     it('does not interpret template placeholders inside ride fields', () => {
       const result = messageFormatter.formatRideMessage({
         id: 'abc', title: 'Route {id} $&', date: new Date(),

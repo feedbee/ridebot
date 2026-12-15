@@ -348,8 +348,18 @@ export class TelegramRichText {
       const nodes = blocks.map(block => readBlock(block, state, 0));
       const root = lines(nodes);
       const exceeded = state.exceeded || state.nodes > MAX_RICH_NODES || root.text.length > MAX_RICH_TEXT_LENGTH;
-      return source(exceeded ? literal(root.text) : root,
+      const parsed = source(exceeded ? literal(root.text) : root,
         blocks[0]?.type === 'paragraph' && Boolean(nodes[0].text));
+      if (!exceeded) {
+        let offset = 0;
+        parsed.blocks = nodes.flatMap((node, index) => {
+          if (!node.text) return [];
+          const start = offset;
+          offset += node.text.length + 1;
+          return [{ kind: blocks[index].type, start, end: offset - 1 }];
+        });
+      }
+      return parsed;
     }
     const text = typeof message?.text === 'string' ? message.text : '';
     return source(text.length > MAX_RICH_TEXT_LENGTH ? literal(text) : regularText(text, message?.entities));

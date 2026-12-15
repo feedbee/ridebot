@@ -17,6 +17,40 @@ import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifec
 
 const MAX_DIALOG_MESSAGES = 10;
 
+function describeRichSources(inputs) {
+  return inputs.flatMap(({ source, start }, messageIndex) =>
+    (source.blocks || []).flatMap((block, blockIndex) => {
+      if (block.end <= start) return [];
+      return [{
+        message: messageIndex + 1,
+        block: blockIndex + 1,
+        kind: block.kind,
+        text: source.text.slice(Math.max(start, block.start), block.end).slice(0, 160)
+      }];
+    })
+  ).slice(-100);
+}
+
+function restoreRichNotes(params, inputs, availableBlocks) {
+  const { infoSource, ...rideParams } = params;
+  const { message, first, last } = infoSource || {};
+  if (rideParams.info === '-' || ![message, first, last].every(value => Number.isSafeInteger(value) && value > 0) || first > last) {
+    return { params: rideParams };
+  }
+  const input = inputs[message - 1];
+  const start = input?.source.blocks?.[first - 1]?.start;
+  const end = input?.source.blocks?.[last - 1]?.end;
+  const selected = availableBlocks.filter(entry =>
+    entry.message === message && entry.block >= first && entry.block <= last
+  );
+  if (start === undefined || end === undefined || selected.length !== last - first + 1) {
+    return { params: rideParams };
+  }
+  const notes = input.source.format({ allowBlocks: true }, Math.max(input.start, start), end);
+  if (!notes.text.trim()) return { params: rideParams };
+  return { params: { ...rideParams, info: notes.text }, notes };
+}
+
 function findSourceFormatting(params, inputs) {
   const formatted = {};
   for (const [key, policy] of Object.entries(FORMATTED_PARAM_FIELDS)) {
@@ -275,11 +309,16 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     (state.userSources ??= []).push({ source, start: Math.max(0, source.text.lastIndexOf(text)) });
     state.messageCount++;
 
-    const { params, error } = await this.aiRideService.parseRideText('', {
+    const requestVersion = state.messageCount;
+    const isCurrent = () => this.states.get(stateKey) === state && state.messageCount === requestVersion;
+    const richSources = describeRichSources(state.userSources);
+    const { params: extracted, error } = await this.aiRideService.parseRideText('', {
       isUpdate: state.mode === 'update',
-      dialogMessages: state.userMessages
+      dialogMessages: [...state.userMessages],
+      ...(richSources.length ? { richSources } : {})
     });
 
+    if (!isCurrent()) return;
     if (error) {
       this.states.delete(stateKey);
       const messageKey = error === 'service_unavailable'
@@ -289,8 +328,10 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       return;
     }
 
+    const { params, notes } = restoreRichNotes(extracted, state.userSources, richSources);
     state.lastParams = params;
     state.formattedParams = findSourceFormatting(params, state.userSources);
+    if (notes) state.formattedParams.info = notes;
     if (params.meet !== undefined) {
       const meeting = parseMeetingPoints(state.mode === 'update' && params.meet === '-' ? '' : params.meet);
       if (meeting.error) {
@@ -310,8 +351,9 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     // Enrich a copy of params with route-parsed data for the preview only.
-    // state.lastParams stays as pure AI output; RideService re-parses on confirm.
+    // Keep the un-enriched values for confirmation. RideService re-parses routes.
     const previewParams = await this._enrichWithRouteInfo(params, state);
+    if (!isCurrent()) return;
 
     const creatorProfile = UserProfile.fromTelegramUser(ctx.from);
     const previewObj = this._buildPreviewObject(previewParams, state, {

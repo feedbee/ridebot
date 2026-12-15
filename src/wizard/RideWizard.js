@@ -555,16 +555,6 @@ export class RideWizard {
     }
   }
 
-  /** Send a preview through the Rich Message boundary when it contains native lists.
-   * @param {Object} ctx
-   * @param {string} text
-   * @returns {Promise<Object>}
-   */
-  async sendPreview(ctx, text) {
-    return text.includes('<ul>') ? ctx.replyWithRichMessage(richListMessage(text))
-      : ctx.reply(text, { parse_mode: 'HTML' });
-  }
-
   async sendWizardStep(ctx, edit = false) {
     const stateKey = this.getWizardStateKey(ctx.from.id, ctx.chat.id);
     const state = this.wizardStates.get(stateKey);

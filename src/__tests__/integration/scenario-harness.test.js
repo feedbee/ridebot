@@ -457,6 +457,21 @@ describe('Scenario Harness Integration', () => {
     expect(harness.outbox.replies[0].richMessage.html).toContain('River <b>Gate</b>');
   });
 
+  it('publishes multiple starting points as a list with command formatting', async () => {
+    const harness = await createScenarioHarness();
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/newride' } },
+      { type: 'paragraph', text: 'title: Rich ride' },
+      { type: 'paragraph', text: 'when: tomorrow 11:00' },
+      { type: 'paragraph', text: ['meet: ', { type: 'bold', text: 'Park' }] },
+      { type: 'paragraph', text: 'meet: Station' }
+    ] } });
+
+    expect(harness.listRides()[0]?.meetingPoints).toEqual(['Park', 'Station']);
+    expect(harness.outbox.replies[0]?.richMessage?.html)
+      .toContain('</p><ul><li>S1: <b>Park</b></li><li>S2: Station</li></ul>');
+  });
+
   it('preserves formatting from a Rich Message sent during an AI ride dialog', async () => {
     const harness = await createScenarioHarness();
     const parseRideText = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
@@ -481,6 +496,81 @@ describe('Scenario Harness Integration', () => {
     expect(harness.outbox.replies.some(reply =>
       reply.richMessage?.html.includes('<b>River Gate</b>') && reply.richMessage.html.includes('#Ride')
     )).toBe(true);
+  });
+
+  it('copies original Rich Text notes selected by AI, including blocks with no plain equivalent', async () => {
+    const harness = await createScenarioHarness();
+    const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({
+        params: {
+          title: 'AI Ride', when: 'tomorrow 11:00', info: 'Paraphrased notes',
+          infoSource: { message: 1, first: 2, last: 4 }
+        },
+        error: null
+      });
+
+    await harness.dispatchMessage({ text: '/airide' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: 'Create a ride tomorrow at 11:00 with these notes' },
+      { type: 'blockquote', blocks: [{ type: 'paragraph', text: 'Ride safely' }] },
+      { type: 'mathematical_expression', expression: 'v = x^2' },
+      { type: 'photo', photo: [{ file_id: 'photo_file_123' }] }
+    ] } });
+
+    expect(parse.mock.calls[0][1].richSources.map(block => block.kind))
+      .toEqual(['paragraph', 'blockquote', 'mathematical_expression', 'photo']);
+    const preview = harness.outbox.replies.at(-1).richMessage;
+    expect(preview.html).toContain('<blockquote><p>Ride safely</p></blockquote>');
+    expect(preview.html).toContain('<tg-math-block>v = x^2</tg-math-block>');
+    expect(preview.media[0].media.media).toBe('photo_file_123');
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0].additionalInfo).toBe('Ride safely\nv = x^2\n📷');
+    expect(harness.outbox.replies.at(-1).richMessage.media).toEqual(preview.media);
+  });
+
+  it('keeps the plain AI flow on its original request format and ignores invalid note references', async () => {
+    const harness = await createScenarioHarness();
+    const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({
+        params: {
+          title: 'AI Ride', when: 'tomorrow 11:00', info: 'Bring lights',
+          infoSource: { message: 1, first: 1, last: 2 }
+        },
+        error: null
+      });
+
+    await harness.dispatchMessage({ text: '/airide' });
+    await harness.dispatchMessage({ text: 'Ride tomorrow at 11:00. Bring lights.' });
+    expect(parse).toHaveBeenCalledWith('', {
+      isUpdate: false, dialogMessages: ['Ride tomorrow at 11:00. Bring lights.']
+    });
+    expect(harness.outbox.replies.at(-1).richMessage).toBeUndefined();
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0].additionalInfo).toBe('Bring lights');
+  });
+
+  it('does not replace a newer AI preview with a late response from an earlier message', async () => {
+    const harness = await createScenarioHarness();
+    let finishEarlier;
+    const earlier = new Promise(resolve => { finishEarlier = resolve; });
+    let markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockImplementationOnce(() => {
+        markStarted();
+        return earlier;
+      })
+      .mockResolvedValueOnce({ params: { title: 'Newer ride', when: 'tomorrow 11:00' }, error: null });
+
+    await harness.dispatchMessage({ text: '/airide' });
+    const pending = harness.dispatchMessage({ text: 'Earlier ride' });
+    await started;
+    await harness.dispatchMessage({ text: 'Newer ride' });
+    finishEarlier({ params: { title: 'Earlier ride', when: 'tomorrow 11:00' }, error: null });
+    await pending;
+
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0]?.title).toBe('Newer ride');
   });
 
   it('keeps a Rich Message in the wizard when an AI dialog is also open', async () => {
