@@ -1,4 +1,4 @@
-import { formatGoogleMapsLinks } from '../utils/google-maps-links.js';
+import { compactRichGoogleMapsLinks, formatGoogleMapsLinks } from '../utils/google-maps-links.js';
 import { getMeetingPoints, getStartPoints, formatMeetingPoints } from '../utils/start-points.js';
 import { normalizeRichLists } from '../utils/rich-lists.js';
 import { formatSpeedField, getPaceGroups, groupParticipants } from '../utils/pace-groups.js';
@@ -11,7 +11,8 @@ import { t } from '../i18n/index.js';
 import { formatSpeed } from '../utils/speed-utils.js';
 import { getDerivedRouteLabel, getRideRoutes } from '../utils/route-links.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
-import * as cheerio from 'cheerio';
+import { MAX_RICH_MESSAGE_LENGTH, truncateRichHtml, visibleHtmlLength } from '../telegram/rich-message-length.js';
+import { parseTelegramChatLink } from '../utils/telegram-chat-link.js';
 
 function compactRideParagraphs(html) {
   return html.replace('</h3>\n<p>', '</h3>\n<p><br>').replace(/<\/p>\s*<p>/g, '<br><br>');
@@ -22,7 +23,7 @@ function renderRideMeetingPoints(ride) {
 
   const points = getMeetingPoints(ride);
   const html = TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint);
-  if (points.length <= 1) return html;
+  if (points.length <= 1) return compactRichGoogleMapsLinks(html);
 
   // Match HTML lines to the canonical S1/S2 text, including multiline points.
   const lines = html.split('<br>');
@@ -33,85 +34,10 @@ function renderRideMeetingPoints(ride) {
     offset += lineCount;
     const plain = `S${index + 1}: ${point}`;
     const checked = TelegramRichText.renderStoredHtml(item, plain);
-    return `<li>${checked === item ? item : formatGoogleMapsLinks(plain).replace(/\r\n?|\n/g, '<br>')}</li>`;
+    return `<li>${checked === item ? compactRichGoogleMapsLinks(item) : formatGoogleMapsLinks(plain).replace(/\r\n?|\n/g, '<br>')}</li>`;
   });
   return offset === lines.length ? `<ul>${items.join('')}</ul>` : formatMeetingPoints(ride);
 }
-
-function* truncationTokens(html) {
-  const tokens = html.match(/<(table|figure|tg-math-block|tg-math)>[\s\S]*?<\/\1>|<[^>]+>|&(?:#\d+|#x[\da-f]+|\w+);|[^<&]|[<&]/giu) || [];
-  let details = [];
-  let depth = 0;
-  for (const token of tokens) {
-    if (/^<details(?: open)?>$/.test(token)) depth++;
-    if (!depth) {
-      yield token;
-      continue;
-    }
-    details.push(token);
-    if (token === '</details>' && --depth === 0) {
-      yield details.join('');
-      details = [];
-    }
-  }
-}
-
-function truncateHtml(html, maxLength, marker) {
-  if (visibleHtmlLength(html) <= maxLength) return html;
-  const stack = [];
-  let result = '';
-  let visibleLength = 0;
-  const markerHtml = `<p>${escapeHtml(marker.trim())}</p>`;
-  const markerLength = visibleHtmlLength(markerHtml);
-
-  for (const token of truncationTokens(html)) {
-    const closing = token.match(/^<\/([a-z][a-z0-9-]*)>$/i);
-    const opening = token.match(/^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>$/i);
-    const selfClosing = /^<(?:br|hr|img)(?:\s[^>]*)?\s*\/?\s*>$/i.test(token);
-    const nextStack = [...stack];
-    if (closing) {
-      if (nextStack.at(-1) === closing[1].toLowerCase()) nextStack.pop();
-    } else if (opening && !selfClosing) {
-      nextStack.push(opening[1].toLowerCase());
-    }
-    const tokenLength = visibleTokenLength(token);
-    const closingLength = nextStack.filter(tag => ['p', 'pre', 'blockquote', 'li'].includes(tag)).length;
-    if (visibleLength + tokenLength + markerLength + closingLength > maxLength) break;
-    result += token;
-    visibleLength += tokenLength;
-    stack.splice(0, stack.length, ...nextStack);
-  }
-
-  while (stack.length) result += `</${stack.pop()}>`;
-  return result + markerHtml;
-}
-
-function visibleTokenLength(token) {
-  if (/^<(?:table|figure|tg-math-block|tg-math|details(?: open)?)>/.test(token)) return visibleHtmlLength(token);
-  if (/^<br\s*\/?\s*>$/i.test(token)) return 1;
-  if (/^<\/(?:p|pre|blockquote|li)>$/i.test(token)) return 1;
-  if (token.startsWith('<')) return 0;
-  const numericEntity = token.match(/^&#(?:x([\da-f]+)|(\d+));$/i);
-  if (numericEntity) {
-    const codePoint = Number.parseInt(numericEntity[1] || numericEntity[2], numericEntity[1] ? 16 : 10);
-    return Number.isInteger(codePoint) && codePoint <= 0x10FFFF
-      ? String.fromCodePoint(codePoint).length
-      : 1;
-  }
-  if (token.startsWith('&')) return 1;
-  return token.length;
-}
-
-function visibleHtmlLength(html) {
-  const $ = cheerio.load(html || '', {}, false);
-  $('br').replaceWith('\n');
-  $('p, pre, blockquote, li').each((_, element) => {
-    $(element).append('\n');
-  });
-  return $.root().text().length;
-}
-
-import { parseTelegramChatLink } from '../utils/telegram-chat-link.js';
 
 /**
  * Escape user-entered text and preserve its line breaks in Telegram Rich HTML.
@@ -129,7 +55,7 @@ export class MessageFormatter {
   /**
    * Telegram's message length limit
    */
-  static MAX_MESSAGE_LENGTH = 4096;
+  static MAX_MESSAGE_LENGTH = MAX_RICH_MESSAGE_LENGTH;
 
   translate(key, params = {}, language = config.i18n.defaultLanguage) {
     return t(language, key, params, {
@@ -186,13 +112,13 @@ export class MessageFormatter {
       if (footerOffset >= 0) {
         const footer = `<p>${identifier}</p>`;
         const body = message.slice(0, footerOffset) + message.slice(footerOffset + identifier.length);
-        message = truncateHtml(
+        message = truncateRichHtml(
           body,
           MessageFormatter.MAX_MESSAGE_LENGTH - visibleHtmlLength(footer),
           truncateMarker
         ) + footer;
       } else {
-        message = truncateHtml(message, MessageFormatter.MAX_MESSAGE_LENGTH, truncateMarker);
+        message = truncateRichHtml(message, MessageFormatter.MAX_MESSAGE_LENGTH, truncateMarker);
       }
     }
     
@@ -383,11 +309,11 @@ export class MessageFormatter {
       ]);
     }
     if (ride.additionalInfo) {
-      const additionalInfo = ride.additionalInfoHtml ? TelegramRichText.renderField(
+      const additionalInfo = ride.additionalInfoHtml ? compactRichGoogleMapsLinks(TelegramRichText.renderField(
         ride.additionalInfoHtml,
         ride.additionalInfo,
         { allowBlocks: true }
-      ) : formatGoogleMapsLinks(ride.additionalInfo).replace(/\r\n?|\n/g, '<br>');
+      )) : formatGoogleMapsLinks(ride.additionalInfo).replace(/\r\n?|\n/g, '<br>');
       if (/<(?:p|pre|blockquote|ul|ol|table|figure|tg-math-block|h[1-6]|aside|footer|hr|details)(?:\s|>)/.test(additionalInfo)) {
         rideDetails += formatParagraph([
           `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}:`
@@ -456,77 +382,16 @@ export class MessageFormatter {
    * @param {string} language - Language code
    * @returns {string} - HTML-formatted preview string
    */
-  formatRidePreview(rideData, language = config.i18n.defaultLanguage, { rich = false } = {}) {
-    // Header: show title or placeholder
-    if (!rideData.title) {
-      return this.translate('wizard.preview.placeholder', {}, language);
-    }
-    if (rich) {
-      return truncateHtml(
-        this.formatRideMessage(rideData, null, { lang: language, preview: true }),
-        MessageFormatter.MAX_MESSAGE_LENGTH,
-        this.translate('formatter.truncateMarker', {}, language)
-      );
-    }
-    let message = `🚲 <b>${escapeHtml(rideData.title)}</b>\n\n`;
-
-    // Group 2: When and Category
-    let group2 = '';
-    if (rideData.date) {
-      const fmt = DateParser.formatDateTime(rideData.date, language);
-      group2 += `📅 ${this.translate('formatter.labels.when', {}, language)}: ${fmt.date} ${this.translate('formatter.atWord', {}, language)} ${fmt.time}\n`;
-    }
-    if (rideData.category) {
-      group2 += `🚵 ${this.translate('formatter.labels.category', {}, language)}: ${escapeHtml(getCategoryLabel(rideData.category, language))}\n`;
-    }
-    message += group2;
-
-    // Group 3: Organizer, Meeting point, Route
-    let group3 = '';
-    if (rideData.organizer) {
-      const organizer = escapeHtml(rideData.organizer);
-      group3 += `👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}\n`;
-    }
-    if (rideData.meetingPoint) {
-      // Previews without lists use ordinary Telegram HTML, which requires literal newlines.
-      group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}:${getStartPoints(rideData).length ? '' : ' '}${formatMeetingPoints(rideData).replace(/<br>/g, '\n')}\n`;
-    }
-    const previewRouteLinks = this.renderRouteLinks(rideData, language);
-    if (previewRouteLinks) {
-      group3 += `🗺️ ${this.translate('formatter.labels.route', {}, language)}: ${previewRouteLinks}\n`;
-    }
-    if (group3) {
-      message += `\n${group3}`;
-    }
-
-    // Group 4: Distance, Duration, Speed
-    let group4 = '';
-    if (rideData.distance) {
-      group4 += `📏 ${this.translate('formatter.labels.distance', {}, language)}: ${rideData.distance} ${this.translate('formatter.units.km', {}, language)}\n`;
-    }
-    if (rideData.duration) {
-      group4 += `⏱ ${this.translate('formatter.labels.duration', {}, language)}: ${this.formatDuration(rideData.duration, language)}\n`;
-    }
-    if (formatSpeedField(rideData, 'speed', language)) {
-      group4 += `${this.formatSpeedCharacteristic(rideData, 'speed', '⚡', language)}\n`;
-    }
-    if (formatSpeedField(rideData, 'cruisingSpeed', language)) {
-      group4 += `${this.formatSpeedCharacteristic(rideData, 'cruisingSpeed', '🛣️', language)}\n`;
-    }
-    if (group4) {
-      message += `\n${group4}`;
-    }
-
-    // Group 5: Coordination chat and additional info
-    const previewChatLink = this.renderChatLink(rideData.chat, language);
-    if (previewChatLink) {
-      message += `\n💬 ${this.translate('formatter.labels.chat', {}, language)}: ${previewChatLink}\n`;
-    }
-    if (rideData.additionalInfo) {
-      message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${formatGoogleMapsLinks(rideData.additionalInfo)}\n`;
-    }
-
-    return message;
+  formatRidePreview(rideData, language = config.i18n.defaultLanguage, footerText = '') {
+    const body = rideData.title
+      ? this.formatRideMessage(rideData, null, { lang: language, preview: true })
+      : this.translate('wizard.preview.placeholder', {}, language);
+    const footer = footerText ? `<p>${escapeHtml(footerText)}</p>` : '';
+    return truncateRichHtml(
+      body,
+      MessageFormatter.MAX_MESSAGE_LENGTH - (footer ? visibleHtmlLength(footer) : 0),
+      this.translate('formatter.truncateMarker', {}, language)
+    ) + footer;
   }
 
   /**

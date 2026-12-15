@@ -528,6 +528,29 @@ describe('Scenario Harness Integration', () => {
     expect(harness.outbox.replies.at(-1).richMessage.media).toEqual(preview.media);
   });
 
+  it.each([undefined, { message: 20, first: 1, last: 1 }])(
+    'does not attach a photo when AI extracts only the caption (%j)',
+    async infoSource => {
+      const harness = await createScenarioHarness();
+      jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText').mockResolvedValue({
+        params: { title: 'AI Ride', when: 'tomorrow 11:00', info: 'Meet at the bridge', infoSource },
+        error: null
+      });
+
+      await harness.dispatchMessage({ text: '/airide' });
+      await harness.dispatchRichMessage({ richMessage: { blocks: [
+        { type: 'paragraph', text: 'Use only the photo caption.' },
+        { type: 'photo', photo: [{ file_id: 'photo_file_123' }], caption: { text: 'Meet at the bridge' } }
+      ] } });
+
+      const preview = harness.outbox.replies.at(-1).richMessage;
+      expect(preview.html).toContain('Meet at the bridge');
+      expect(preview.media).toBeUndefined();
+      await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+      expect(harness.outbox.replies.at(-1).richMessage.media).toBeUndefined();
+    }
+  );
+
   it('keeps the plain AI flow on its original request format and ignores invalid note references', async () => {
     const harness = await createScenarioHarness();
     const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
@@ -544,7 +567,7 @@ describe('Scenario Harness Integration', () => {
     expect(parse).toHaveBeenCalledWith('', {
       isUpdate: false, dialogMessages: ['Ride tomorrow at 11:00. Bring lights.']
     });
-    expect(harness.outbox.replies.at(-1).richMessage).toBeUndefined();
+    expect(harness.outbox.replies.at(-1).richMessage.html).toContain('Bring lights');
     await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
     expect(harness.listRides()[0].additionalInfo).toBe('Bring lights');
   });

@@ -23,6 +23,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     chat: { id: 100, type: 'private' },
     from: { id: 42, username: 'alice', first_name: 'Alice', last_name: 'Smith' },
     reply: jest.fn().mockResolvedValue({ message_id: 99 }),
+    replyWithRichMessage: jest.fn().mockResolvedValue({ message_id: 99 }),
     answerCallbackQuery: jest.fn().mockResolvedValue({}),
     deleteMessage: jest.fn().mockResolvedValue({}),
     api: {
@@ -46,7 +47,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     };
 
     mockMessageFormatter = {
-      formatRidePreview: jest.fn().mockReturnValue('🚲 Preview text')
+      formatRidePreview: jest.fn((ride, lang, footer) => `🚲 Preview text${footer || ''}`)
     };
 
     mockRideMessagesService = {
@@ -343,7 +344,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
       await handler.handleTextInput(mockCtx);
 
-      expect(mockCtx.reply).toHaveBeenCalled();
+      expect(mockCtx.replyWithRichMessage).toHaveBeenCalled();
       expect(mockCtx.api.editMessageText).not.toHaveBeenCalled();
       const state = handler.states.get('42:100');
       expect(state.previewMessageId).toBe(99);
@@ -364,7 +365,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
       await handler.handleTextInput(mockCtx);
 
-      const replyArg = mockCtx.reply.mock.calls[0][0];
+      const replyArg = mockCtx.replyWithRichMessage.mock.calls[0][0].html;
       expect(replyArg).toContain(tr('commands.airide.dialogLimitReached'));
       expect(handler.states.get('42:100').messageCount).toBe(10);
     });
@@ -398,7 +399,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
       await handler.handleTextInput(mockCtx);
 
-      expect(mockCtx.reply).toHaveBeenCalled();
+      expect(mockCtx.replyWithRichMessage).toHaveBeenCalled();
       const state = handler.states.get('42:100');
       expect(state.previewMessageId).toBe(99); // updated to new message
     });

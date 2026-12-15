@@ -3,8 +3,21 @@
  */
 
 import { RideParamsHelper } from '../../utils/RideParamsHelper.js';
+import { formatMeetingInput } from '../../utils/ride-formatted-fields.js';
+import { TelegramRichText } from '../../utils/telegram-rich-text.js';
 
 describe('RideParamsHelper', () => {
+  it('keeps styles on points when they are renumbered and reordered', () => {
+    const text = 's2: West\ns1: East';
+    const source = TelegramRichText.read({
+      text, entities: [{ type: 'bold', offset: 0, length: text.length }]
+    });
+
+    expect(formatMeetingInput(source, 0, text.length)).toEqual({
+      text: 'S1: East\nS2: West', html: 'S1: <b>East</b><br>S2: <b>West</b>'
+    });
+  });
+
   describe('parseFormattedRideParams', () => {
     it('uses the same inline formula and nested style rules as wizard input', () => {
       const { formattedParams } = RideParamsHelper.parseFormattedRideParams({ rich_message: { blocks: [

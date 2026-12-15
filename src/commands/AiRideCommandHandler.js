@@ -1,5 +1,4 @@
 import { parseMeetingPoints, meetingPointsToInput } from '../utils/start-points.js';
-import { richListMessage } from '../utils/rich-lists.js';
 import { InlineKeyboard } from 'grammy';
 import { BaseCommandHandler } from './BaseCommandHandler.js';
 import { parseDateTimeInput } from '../utils/date-input-parser.js';
@@ -10,7 +9,7 @@ import { RouteParser } from '../utils/route-parser.js';
 import { getRideRoutes, parseRouteEntries } from '../utils/route-links.js';
 import { UserProfile } from '../models/UserProfile.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
-import { FORMATTED_PARAM_FIELDS } from '../utils/ride-formatted-fields.js';
+import { FORMATTED_PARAM_FIELDS, formatMeetingInput } from '../utils/ride-formatted-fields.js';
 import { escapeHtml } from '../utils/html-escape.js';
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
 import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifecycle.js';
@@ -64,8 +63,10 @@ function findSourceFormatting(params, inputs) {
       const after = source.text[offset + value.length] || '';
       if ((/[\p{L}\p{N}]$/u.test(before) && /^[\p{L}\p{N}]/u.test(value))
           || (/[\p{L}\p{N}]$/u.test(value) && /^[\p{L}\p{N}]/u.test(after))) break;
-      const candidate = source.format(policy, offset, offset + value.length);
-      if (candidate.html !== escapeHtml(value)) formatted[key] = candidate;
+      const candidate = key === 'meet'
+        ? formatMeetingInput(source, offset, offset + value.length)
+        : source.format(source.blocks ? undefined : policy, offset, offset + value.length);
+      if (candidate.html !== escapeHtml(candidate.text)) formatted[key] = candidate;
       break;
     }
   }
@@ -200,7 +201,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     const stateKey = ctx.match[2];
     const state = this.states.get(stateKey);
 
-    if (!state) {
+    if (!state || state.saving) {
       await ctx.answerCallbackQuery(this.translate(ctx, 'commands.airide.sessionExpired'));
       return;
     }
@@ -214,6 +215,10 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     if (action === 'confirm') {
+      if (state.previewPending) {
+        await ctx.answerCallbackQuery();
+        return;
+      }
       // Validate required fields before saving
       const params = state.lastParams ?? {};
       const existingRide = state.ride;
@@ -238,7 +243,12 @@ export class AiRideCommandHandler extends BaseCommandHandler {
         return;
       }
 
-      await this._executeRideOperation(ctx, stateKey, state);
+      state.saving = true;
+      try {
+        await this._executeRideOperation(ctx, stateKey, state);
+      } finally {
+        state.saving = false;
+      }
     }
   }
 
@@ -302,11 +312,12 @@ export class AiRideCommandHandler extends BaseCommandHandler {
    */
   async _processMessage(ctx, stateKey, text) {
     const state = this.states.get(stateKey);
-    if (!state) return;
+    if (!state || state.saving) return;
 
+    state.previewPending = true;
     state.userMessages.push(text);
     const source = TelegramRichText.read(ctx.message);
-    (state.userSources ??= []).push({ source, start: Math.max(0, source.text.lastIndexOf(text)) });
+    (state.userSources ??= []).push({ source, start: Math.max(0, source.text.trimEnd().length - text.trimEnd().length) });
     state.messageCount++;
 
     const requestVersion = state.messageCount;
@@ -321,6 +332,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     if (!isCurrent()) return;
     if (error) {
       this.states.delete(stateKey);
+      await this._cleanupDialog(ctx, state);
       const messageKey = error === 'service_unavailable'
         ? 'commands.airide.serviceUnavailable'
         : 'commands.airide.parseError';
@@ -335,7 +347,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     if (params.meet !== undefined) {
       const meeting = parseMeetingPoints(state.mode === 'update' && params.meet === '-' ? '' : params.meet);
       if (meeting.error) {
-        await this._updateOrSendPreview(ctx, state, this.translate(ctx, `startPoints.${meeting.error}`),
+        await this._queuePreview(ctx, stateKey, state, isCurrent, this.translate(ctx, `startPoints.${meeting.error}`),
           new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`));
         return;
       }
@@ -344,7 +356,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       if (params[prefix] === undefined) continue;
       const parsed = parseSpeedField(params[prefix], prefix, state.mode === 'update');
       if (parsed.error) {
-        await this._updateOrSendPreview(ctx, state, speedInputError(prefix, parsed, ctx.lang),
+        await this._queuePreview(ctx, stateKey, state, isCurrent, speedInputError(prefix, parsed, ctx.lang),
           new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`));
         return;
       }
@@ -365,30 +377,47 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       if (pair && pair.text === previewObj[valueKey]) previewObj[htmlKey] = pair.html;
       else if (params[key] === undefined && state.ride?.[htmlKey]) previewObj[htmlKey] = state.ride[htmlKey];
     }
-    const rich = Object.values(FORMATTED_PARAM_FIELDS).some(({ htmlKey }) => previewObj[htmlKey]);
-    const previewText = rich
-      ? this.messageFormatter.formatRidePreview(previewObj, ctx.lang, { rich: true })
-      : this.messageFormatter.formatRidePreview(previewObj, ctx.lang);
-    const atLimit = state.messageCount >= MAX_DIALOG_MESSAGES;
-    const fullText = atLimit
-      ? `${previewText}${rich ? '<p>' : '\n\n'}${this.translate(ctx, 'commands.airide.dialogLimitReached')}${rich ? '</p>' : ''}`
-      : previewText;
+    const footer = state.messageCount >= MAX_DIALOG_MESSAGES
+      ? this.translate(ctx, 'commands.airide.dialogLimitReached')
+      : '';
+    const preview = this.messageFormatter.formatRidePreview(previewObj, ctx.lang, footer);
 
     const keyboard = new InlineKeyboard()
       .text(this.translate(ctx, 'buttons.cancel'),             `airide:cancel:${stateKey}`)
       .text(this.translate(ctx, 'commands.airide.confirmButton'), `airide:confirm:${stateKey}`);
 
-    await this._updateOrSendPreview(ctx, state, rich ? toOutgoingMessage(fullText) : fullText, keyboard);
+    const shown = await this._queuePreview(ctx, stateKey, state, isCurrent, toOutgoingMessage(preview), keyboard);
+    if (shown && isCurrent()) state.previewPending = false;
+  }
+
+  async _queuePreview(ctx, stateKey, state, isCurrent, payload, keyboard) {
+    const pending = Promise.resolve(state.previewWrite).then(async () => {
+      if (!isCurrent()) return false;
+      try {
+        await this._updateOrSendPreview(ctx, state, payload, keyboard);
+        return true;
+      } catch (error) {
+        console.error('Error showing AI ride preview:', error);
+        return false;
+      }
+    });
+    state.previewWrite = pending;
+    const shown = await pending;
+    if (!shown && isCurrent()) {
+      const cancel = new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`);
+      const message = await ctx.reply(this.translate(ctx, 'commands.airide.previewFailed'), { reply_markup: cancel });
+      if (isCurrent()) state.botMessageIds.push(message.message_id);
+    }
+    return shown;
   }
 
   /**
    * Edit the existing preview in-place, or send a new one if not yet created.
    * Mirrors the pattern used by RideWizard.updatePreviewMessage().
    */
-  async _updateOrSendPreview(ctx, state, text, keyboard) {
-    const rich = typeof text !== 'string' || text.includes('<ul>');
-    const payload = typeof text !== 'string' ? text : (rich ? richListMessage(text) : text);
-    const opts = { ...(rich ? {} : { parse_mode: 'HTML' }), reply_markup: keyboard };
+  async _updateOrSendPreview(ctx, state, payload, keyboard) {
+    const rich = typeof payload !== 'string';
+    const opts = { reply_markup: keyboard, ...(rich ? {} : { parse_mode: 'HTML' }) };
     const send = () => rich ? ctx.replyWithRichMessage(payload, opts) : ctx.reply(payload, opts);
 
     if (!state.previewMessageId) {
@@ -407,9 +436,12 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       }
       // On any other edit error, re-send and update the tracked ID
       const msg = await send();
-      // Replace old ID with new one in botMessageIds
-      const idx = state.botMessageIds.indexOf(state.previewMessageId);
-      if (idx !== -1) state.botMessageIds[idx] = msg.message_id;
+      const previousId = state.previewMessageId;
+      state.botMessageIds.push(msg.message_id);
+      try {
+        await ctx.api.deleteMessage(ctx.chat.id, previousId);
+        state.botMessageIds = state.botMessageIds.filter(id => id !== previousId);
+      } catch { /* Retry cleanup when the dialog ends. */ }
       state.previewMessageId = msg.message_id;
     }
   }
@@ -418,6 +450,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
    * Delete all bot messages in the dialog (in reverse order).
    */
   async _cleanupDialog(ctx, state) {
+    await state.previewWrite;
     for (const msgId of [...state.botMessageIds].reverse()) {
       try {
         await ctx.api.deleteMessage(ctx.chat.id, msgId);

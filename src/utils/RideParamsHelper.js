@@ -2,8 +2,7 @@ import { config } from '../config.js';
 import { t } from '../i18n/index.js';
 import { escapeHtml } from './html-escape.js';
 import { TelegramRichText } from './telegram-rich-text.js';
-import { FORMATTED_PARAM_FIELDS } from './ride-formatted-fields.js';
-import { meetingPointsToInput } from './start-points.js';
+import { FORMATTED_PARAM_FIELDS, formatMeetingInput, joinFormattedMeetingPoints } from './ride-formatted-fields.js';
 
 export class RideParamsHelper {
   /**
@@ -84,7 +83,8 @@ export class RideParamsHelper {
           const formatted = source.format(field, start, start + value.length);
           if (key === 'meet') meetingValues.push(formatted);
           delete formattedParams[key];
-          if (formatted.html !== escapeHtml(value)) formattedParams[key] = formatted;
+          const candidate = key === 'meet' ? formatMeetingInput(source, start, start + value.length) : formatted;
+          if (candidate.html !== escapeHtml(candidate.text)) formattedParams[key] = candidate;
         }
       }
       offset += rawLine.length + 1;
@@ -92,10 +92,7 @@ export class RideParamsHelper {
     if (meetingValues.length > 1) {
       delete formattedParams.meet;
       if (meetingValues.some(value => value.html !== escapeHtml(value.text))) {
-        formattedParams.meet = {
-          text: meetingPointsToInput(meetingValues.map(value => value.text)),
-          html: meetingValues.map((value, index) => `S${index + 1}: ${value.html}`).join('<br>')
-        };
+        formattedParams.meet = joinFormattedMeetingPoints(meetingValues);
       }
     }
     return { params, unknownParams, formattedParams, text: source.text };

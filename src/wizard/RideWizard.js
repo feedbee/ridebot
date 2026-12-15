@@ -1,4 +1,5 @@
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
+import { MAX_RICH_MESSAGE_LENGTH, truncateRichHtml } from '../telegram/rich-message-length.js';
 import { normalizeMeetingFields } from '../utils/start-points.js';
 import { richListMessage } from '../utils/rich-lists.js';
 import { InlineKeyboard } from 'grammy';
@@ -10,8 +11,7 @@ import { getFieldConfig, FieldType, buildRideDataFromWizard } from './wizardFiel
 import { t } from '../i18n/index.js';
 import { UserProfile } from '../models/UserProfile.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
-
-import { formattedField } from '../utils/ride-formatted-fields.js';
+import { formattedField, formatMeetingInput } from '../utils/ride-formatted-fields.js';
 import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifecycle.js';
 
 export class RideWizard {
@@ -376,7 +376,10 @@ export class RideWizard {
         
         // Set the value(s)
         this.setFieldValue(state, fieldConfig, validationResult.value);
-        this.setFormattedFieldValue(state, fieldConfig, richInput, ctx.message);
+        const formatted = fieldConfig.dataKey === 'meetingPoint'
+          ? formatMeetingInput(source, 0, inputText.length)
+          : richInput;
+        this.setFormattedFieldValue(state, fieldConfig, formatted);
 
         if (state.isUpdate && fieldConfig.dataKey === 'datetime') {
           state.requiresReschedule = false;
@@ -434,8 +437,8 @@ export class RideWizard {
         state.data[key] = fieldConfig.type === 'speed' ? (key.endsWith('Groups') ? [] : null) : undefined;
       });
     } else {
-      // Single key - always use undefined for consistency
-      state.data[fieldConfig.dataKey] = undefined;
+      // Updates must send an explicit empty note through the storage patch.
+      state.data[fieldConfig.dataKey] = state.isUpdate && fieldConfig.dataKey === 'additionalInfo' ? '' : undefined;
       const htmlKey = formattedField(fieldConfig.dataKey)?.htmlKey;
       if (htmlKey) state.data[htmlKey] = null;
     }
@@ -446,16 +449,13 @@ export class RideWizard {
    * @param {Object} state - Wizard state
    * @param {Object} fieldConfig - Current field configuration
    * @param {{text: string, html: string}} richInput - Normalized Telegram input
-   * @param {Object} message - Original Telegram message
    */
-  setFormattedFieldValue(state, fieldConfig, richInput, message) {
+  setFormattedFieldValue(state, fieldConfig, richInput) {
     const htmlKey = formattedField(fieldConfig.dataKey)?.htmlKey;
     if (!htmlKey) return;
 
-    const hasRichStructure = Boolean(message?.rich_message)
-      && fieldConfig.dataKey === 'additionalInfo';
     const hasInlineFormatting = richInput.html !== escapeHtml(richInput.text);
-    state.data[htmlKey] = hasRichStructure || hasInlineFormatting ? richInput.html : null;
+    state.data[htmlKey] = hasInlineFormatting ? richInput.html : null;
   }
 
   /**
@@ -522,7 +522,7 @@ export class RideWizard {
     const rideObj = this.buildPreviewRideObject(state);
     const hasAnyData = Object.values(rideObj).some(v => v != null && (!Array.isArray(v) || v.length > 0));
     const previewText = hasAnyData
-      ? this.messageFormatter.formatRidePreview(rideObj, language, { rich: true })
+      ? this.messageFormatter.formatRidePreview(rideObj, language)
       : this.translate(ctx, 'wizard.preview.placeholder');
     const preview = toOutgoingMessage(previewText);
 
@@ -591,9 +591,11 @@ export class RideWizard {
         if (html) {
           const value = TelegramRichText.renderField(html, state.data[fieldConfig.dataKey], policy);
           const prompt = message.replace(/\n/g, '<br>');
-          message = toOutgoingMessage(
-            `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}`
-          );
+          message = toOutgoingMessage(truncateRichHtml(
+            `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}`,
+            MAX_RICH_MESSAGE_LENGTH,
+            this.translate(ctx, 'formatter.truncateMarker')
+          ));
         } else {
           message += `\n\n${label}: ${currentValue}`;
         }

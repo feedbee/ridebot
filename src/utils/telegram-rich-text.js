@@ -63,6 +63,12 @@ function entityTags(entity, content, allowBlocks) {
   return ['', ''];
 }
 
+function splitsSurrogatePair(text, offset) {
+  const high = text.charCodeAt(offset - 1);
+  const low = text.charCodeAt(offset);
+  return high >= 0xD800 && high <= 0xDBFF && low >= 0xDC00 && low <= 0xDFFF;
+}
+
 function validateEntityRanges(text, entities) {
   if (!Array.isArray(entities)) return [];
   const sorted = [...entities]
@@ -75,7 +81,9 @@ function validateEntityRanges(text, entities) {
         || !Number.isInteger(entity.length)
         || entity.offset < 0
         || entity.length <= 0
-        || entity.offset + entity.length > text.length) {
+        || entity.offset + entity.length > text.length
+        || splitsSurrogatePair(text, entity.offset)
+        || splitsSurrogatePair(text, entity.offset + entity.length)) {
       return null;
     }
     while (stack.length && entity.offset >= stack.at(-1).offset + stack.at(-1).length) {
@@ -275,12 +283,10 @@ function readBlock(block, state, depth) {
   }
 }
 
-function source(root, allowCommand = false) {
-  let first = root;
-  while (!first.command && first.parts?.length) first = first.parts[0];
+function source(root, command) {
   return {
     text: root.text,
-    command: allowCommand ? first.command : undefined,
+    command,
     format: ({ allowBlocks = false } = {}, start = 0, end = root.text.length) => ({
       text: root.text.slice(start, end),
       html: render(root, allowBlocks, start, end)
@@ -348,8 +354,9 @@ export class TelegramRichText {
       const nodes = blocks.map(block => readBlock(block, state, 0));
       const root = lines(nodes);
       const exceeded = state.exceeded || state.nodes > MAX_RICH_NODES || root.text.length > MAX_RICH_TEXT_LENGTH;
-      const parsed = source(exceeded ? literal(root.text) : root,
-        blocks[0]?.type === 'paragraph' && Boolean(nodes[0].text));
+      let first = blocks[0]?.type === 'paragraph' ? nodes[0] : undefined;
+      while (first && !first.command && first.parts?.length) first = first.parts[0];
+      const parsed = source(exceeded ? literal(root.text) : root, first?.command);
       if (!exceeded) {
         let offset = 0;
         parsed.blocks = nodes.flatMap((node, index) => {

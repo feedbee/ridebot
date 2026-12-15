@@ -180,6 +180,20 @@ describe.each(['en', 'ru'])('RideWizard Edge Cases (%s)', (language) => {
       expect(state.data.additionalInfoHtml).toBe('<p>Bring lights</p><p><i>Rain or shine</i></p>');
     });
 
+    it('keeps an explicit clear in the edit patch when notes are skipped', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      const ride = await storage.createRide({
+        title: 'Ride', additionalInfo: 'Old notes', additionalInfoHtml: '<i>Old notes</i>'
+      });
+      setState(ctx, 'info', { originalRideId: ride.id, ...ride });
+      ctx.match = ['wizard:skip', 'skip'];
+      await wizard.handleWizardAction(ctx);
+      ctx.match = ['wizard:confirm', 'confirm'];
+      await wizard.handleWizardAction(ctx);
+
+      expect(storage.rides.get(ride.id)).toMatchObject({ additionalInfo: '', additionalInfoHtml: null });
+    });
+
     it('clears stale formatting when formatted content is replaced by plain text', async () => {
       const ctx = createMockContext(123, 456, 'private', language);
       const state = setState(ctx, 'meet', { meetingPointHtml: '<b>Old</b>' });

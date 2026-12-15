@@ -553,6 +553,7 @@ Click here to start a private chat: @botname
       usageHint: 'Use /airide to create a ride in dialog mode.\nTo update an existing ride: <code>/airide #rideId</code>',
       sessionAlreadyActive: 'You already have an active AI ride session. Please confirm or cancel it first.',
       sessionExpired: 'Session expired. Please use /airide again.',
+      previewFailed: '❌ Could not show the preview. Cancel to start a new dialog.',
       parseError: '❌ Could not parse ride details. Please try again with a clearer description.',
       serviceUnavailable: '❌ The ride description service is unavailable right now. Try again later. If the problem persists, contact the bot administrator.',
       cancelled: 'Ride creation cancelled.',
@@ -699,7 +700,7 @@ Click here to start a private chat: @botname
       confirmPrompt: '👆 Review the preview above and confirm'
     },
     preview: {
-      placeholder: '🚲 <b>Ride preview</b>\n\n<i>Fill in the details and the preview will appear here.</i>'
+      placeholder: '🚲 <b>Ride preview</b><br><br><i>Fill in the details and the preview will appear here.</i>'
     }
   },
   services: {

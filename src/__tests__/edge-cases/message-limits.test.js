@@ -19,11 +19,25 @@ describe('Message Limits Edge Cases', () => {
       title: 'Ride',
       additionalInfo: `More\n${body}`,
       additionalInfoHtml: `<details open><summary>More</summary><p>${body}</p></details>`
-    }, 'en', { rich: true });
+    }, 'en');
 
     expect(html).not.toContain('<details');
     expect(html).toContain(tr('en', 'formatter.truncateMarker').trim());
   });
+  it('does not split a custom emoji at the preview length limit', () => {
+    const formatter = new MessageFormatter();
+    const prefix = 'a'.repeat(4027);
+    const suffix = 'z'.repeat(100);
+    const html = formatter.formatRidePreview({
+      title: 'Ride',
+      additionalInfo: `${prefix}🚲${suffix}`,
+      additionalInfoHtml: `${prefix}<tg-emoji emoji-id="5350000010000000000">🚲</tg-emoji>${suffix}`
+    }, 'en');
+
+    expect(html).toContain(tr('en', 'formatter.truncateMarker').trim());
+    expect(html).not.toContain('<tg-emoji emoji-id="5350000010000000000"></tg-emoji>');
+  });
+
   it.each([false, true])('preserves the ride ID with calendar links or cancellation (%s)', cancelled => {
     const formatter = new MessageFormatter();
     const { message } = formatter.formatRideWithKeyboard({

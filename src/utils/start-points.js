@@ -12,17 +12,28 @@ export function parseMeetingPoints(input) {
   if (Array.isArray(input)) {
     points = input.map(value => typeof value === 'string' ? value.trim() : '');
   } else if (typeof input === 'string') {
-    const text = input.trim();
-    if (!/^s\d+:/i.test(text)) return { points: text ? [text] : [] };
-    const markers = [...text.matchAll(/^[^\S\r\n]*s(\d+):/gim)];
-    points = markers.map((marker, index) => ({
-      number: BigInt(marker[1]),
-      text: text.slice(marker.index + marker[0].length, markers[index + 1]?.index ?? text.length).trim()
-    })).sort((a, b) => a.number < b.number ? -1 : a.number > b.number ? 1 : 0).map(point => point.text);
+    points = meetingPointRanges(input).map(({ start, end }) => input.slice(start, end));
   } else return { error: 'empty' };
   if (points.length > 5) return { error: 'limit' };
   if (points.some(point => !point)) return { error: 'empty' };
   return { points };
+}
+
+/** Find trimmed point ranges in canonical display order. */
+export function meetingPointRanges(input) {
+  function trimmedRange(start, end) {
+    const value = input.slice(start, end);
+    const first = start + value.length - value.trimStart().length;
+    return { start: first, end: first + value.trim().length };
+  }
+
+  if (!/^s\d+:/i.test(input.trimStart())) return input.trim() ? [trimmedRange(0, input.length)] : [];
+  const markers = [...input.matchAll(/^[^\S\r\n]*s(\d+):/gim)];
+  // The first marker may follow leading line breaks, just as in the trimmed input.
+  return markers.map((marker, index) => ({
+    number: BigInt(marker[1]),
+    ...trimmedRange(marker.index + marker[0].length, markers[index + 1]?.index ?? input.length)
+  })).sort((a, b) => a.number < b.number ? -1 : a.number > b.number ? 1 : 0);
 }
 
 /** Encode canonical text for legacy consumers and wizard editing.

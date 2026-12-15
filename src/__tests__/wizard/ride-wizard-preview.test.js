@@ -260,7 +260,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       // formatRidePreview should have been called with title data
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Evening Ride' }),
-        language, { rich: true }
+        language
       );
 
       // editMessageText called for the preview (previewMessageId = 1)
@@ -282,7 +282,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
 
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalledWith(
         expect.objectContaining({ category: 'road' }),
-        language, { rich: true }
+        language
       );
     });
 
@@ -315,7 +315,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
 
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
         expect.objectContaining({ organizer: 'Test User (@testuser)' }),
-        language, { rich: true }
+        language
       );
     });
   });
@@ -371,7 +371,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       expect(state.data.organizer).toBe('Test User (@testuser)');
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
         expect.objectContaining({ organizer: 'Test User (@testuser)' }),
-        language, { rich: true }
+        language
       );
     });
   });

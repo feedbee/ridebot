@@ -77,7 +77,23 @@ describe('TelegramRichText', () => {
     expect(TelegramRichText.renderStoredHtml('<b>One\n\nTwo\n</b>', 'One\n\nTwo\n'))
       .toBe('<b>One\n\nTwo\n</b>');
   });
+  it('retains the leading command when a complex message falls back to plain text', () => {
+    const source = TelegramRichText.read({ rich_message: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/newride' } },
+      { type: 'paragraph', text: Array.from({ length: 500 }, () => ({ type: 'bold', text: 'a' })) }
+    ] } });
+
+    expect(source.command).toBe('/newride');
+    expect(source.format().html).toBe(source.text);
+  });
+
   describe('regular message entities', () => {
+    it('ignores malformed entities that split a surrogate pair', () => {
+      const result = TelegramRichText.fromText('🚲 ride', [{ type: 'bold', offset: 1, length: 3 }]);
+
+      expect(result).toEqual({ text: '🚲 ride', html: '🚲 ride' });
+    });
+
     it('converts nested entities and escapes unformatted text', () => {
       const result = TelegramRichText.fromText(
         'Meet <here> now',

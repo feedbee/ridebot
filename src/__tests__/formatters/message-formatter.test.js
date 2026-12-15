@@ -248,7 +248,7 @@ describe('MessageFormatter', () => {
         meetingPointHtml: 'S1: <b>River gate</b>\nNorth side<br>S2: <i>Main square</i>'
       };
       const outputs = [
-        messageFormatter.formatRidePreview(ride, 'en', { rich: true }),
+        messageFormatter.formatRidePreview(ride, 'en'),
         messageFormatter.formatRideMessage(ride, null, { lang: 'en' })
       ];
       for (const html of outputs) {
@@ -992,12 +992,27 @@ describe('MessageFormatter', () => {
   });
 
   describe('formatRidePreview', () => {
+    it('compacts automatic Maps links and keeps custom labels in formatted fields', () => {
+      const url = 'https://maps.app.goo.gl/example';
+      const result = messageFormatter.formatRidePreview({
+        title: 'Ride',
+        meetingPoint: url,
+        meetingPointHtml: `<a href="${url}">${url}</a>`,
+        additionalInfo: `Alternate gate "${url}"`,
+        additionalInfoHtml: `<a href="${url}">Alternate gate</a> <b>&quot;${url}&quot;</b>`
+      }, 'en');
+
+      expect(result).toContain(`<a href="${url}">[Google Maps]</a>`);
+      expect(result).toContain(`<a href="${url}">Alternate gate</a>`);
+      expect(result).toContain(`<b>&quot;<a href="${url}">[Google Maps]</a>&quot;</b>`);
+    });
+
     it('preserves line breaks in rich text while leaving preformatted code intact', () => {
       const result = messageFormatter.formatRidePreview({
         title: 'Ride',
         additionalInfo: 'First\n\nSecond\n09:45\n10:00',
         additionalInfoHtml: '<p><b>First</b>\n\nSecond</p><pre><code>09:45\n10:00</code></pre>'
-      }, 'en', { rich: true });
+      }, 'en');
 
       expect(result).toContain('<p><b>First</b><br><br>Second</p><pre><code>09:45\n10:00</code></pre>');
     });
@@ -1009,25 +1024,11 @@ describe('MessageFormatter', () => {
         additionalInfo: 'Lights\nWater',
         additionalInfoHtml: '<ul><li><p>Lights</p></li><li><p>Water</p></li></ul>'
       };
-      const preview = messageFormatter.formatRidePreview(ride, 'en', { rich: true });
+      const preview = messageFormatter.formatRidePreview(ride, 'en');
       const announcement = messageFormatter.formatRideMessage(ride, null, { lang: 'en' });
       expect(preview).toContain(ride.additionalInfoHtml);
       expect(preview).toContain('<tg-time ');
       expect(announcement.startsWith(preview)).toBe(true);
-    });
-
-    it('renders plain field values when a regular preview is requested', () => {
-      const result = messageFormatter.formatRidePreview({
-        title: 'Test',
-        meetingPoint: 'Main gate',
-        meetingPointHtml: '<b>Main gate</b>',
-        additionalInfo: 'Lights\nWater',
-        additionalInfoHtml: '<p><i>Lights</i></p><ul><li><p>Water</p></li></ul>'
-      }, 'en');
-
-      expect(result).toContain('Meeting point: Main gate');
-      expect(result).toContain('Lights\nWater');
-      expect(result).not.toMatch(/<\/?(?:p|ul|li)>/);
     });
 
     it.each(['en', 'ru'])('returns placeholder when title is null (%s)', (language) => {
