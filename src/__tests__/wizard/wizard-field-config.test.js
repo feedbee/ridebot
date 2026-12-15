@@ -402,6 +402,23 @@ describe('wizardFieldConfig', () => {
   });
 
   describe('buildRideDataFromWizard', () => {
+    it('includes optional formatted text siblings', () => {
+      const data = buildRideDataFromWizard({
+        organizer: 'Alice',
+        organizerHtml: '<b>Alice</b>',
+        meetingPoint: 'Square',
+        meetingPointHtml: '<i>Square</i>',
+        additionalInfo: 'Lights',
+        additionalInfoHtml: '<p>Lights</p>'
+      }, {});
+
+      expect(data).toMatchObject({
+        organizerHtml: '<b>Alice</b>',
+        meetingPointHtml: '<i>Square</i>',
+        additionalInfoHtml: '<p>Lights</p>'
+      });
+    });
+
     it('does not include ride settings in wizard output', () => {
       const data = buildRideDataFromWizard({ title: 'Ride', datetime: new Date() }, {});
       expect(data).not.toHaveProperty('notifyOnParticipation');

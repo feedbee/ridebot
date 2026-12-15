@@ -353,6 +353,28 @@ describe('Scenario Harness Integration', () => {
     );
   });
 
+  it('creates and renders a ride from a formatted Rich Message command', async () => {
+    const harness = await createScenarioHarness();
+
+    await harness.dispatchRichMessage({
+      richMessage: {
+        blocks: [
+          { type: 'paragraph', text: { type: 'bot_command', bot_command: '/newride', text: '/newride' } },
+          { type: 'paragraph', text: 'title: Rich Ride' },
+          { type: 'paragraph', text: 'when: tomorrow 11:00' },
+          { type: 'paragraph', text: ['meet: River ', { type: 'bold', text: 'Gate' }] }
+        ]
+      },
+      chat: { id: 502, type: 'private' },
+      from: { id: 43, first_name: 'Rich', last_name: 'Rider', username: 'richrider' }
+    });
+
+    const [ride] = harness.listRides();
+    expect(ride.meetingPoint).toBe('River Gate');
+    expect(ride.meetingPointHtml).toBe('River <b>Gate</b>');
+    expect(harness.outbox.replies[0].richMessage.html).toContain('River <b>Gate</b>');
+  });
+
   it('creates and renders independent average and cruising speeds', async () => {
     const harness = await createScenarioHarness();
 

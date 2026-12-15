@@ -9,8 +9,17 @@ import { jest } from '@jest/globals';
 import { MessageFormatter } from '../../formatters/MessageFormatter.js';
 import { config } from '../../config.js';
 import { t } from '../../i18n/index.js';
+import * as cheerio from 'cheerio';
 
 describe('Message Limits Edge Cases', () => {
+  it.each([false, true])('preserves the ride ID with calendar links or cancellation (%s)', cancelled => {
+    const formatter = new MessageFormatter();
+    const { message } = formatter.formatRideWithKeyboard({
+      id: 'longride', title: 'Ride', date: new Date(), cancelled,
+      additionalInfo: 'A'.repeat(5000)
+    }, null, { lang: 'en', botUsername: 'testbot' });
+    expect(message).toContain('<p>🎫 #Ride #longride</p>');
+  });
   let messageFormatter;
   let originalDefaultLanguage;
   const tr = (language, key, params = {}) => t(language, key, params, { fallbackLanguage: 'en' });
@@ -49,8 +58,10 @@ describe('Message Limits Edge Cases', () => {
     
     // Telegram's limit is 4096 characters for text messages
     // The formatter should truncate and add a marker
-    expect(result.message.length).toBeLessThanOrEqual(4096);
+    expect(cheerio.load(result.message, {}, false).root().text().length).toBeLessThanOrEqual(4096);
     expect(result.message).toContain(tr(language, 'formatter.truncateMarker').trim());
+    expect(result.message).toContain('🎫 #Ride #test123');
+    expect(result.message.match(/<b>/g)?.length || 0).toBe(result.message.match(/<\/b>/g)?.length || 0);
   });
 
   it('should handle normal-sized messages within Telegram limits', () => {

@@ -244,6 +244,33 @@ describe('Bot', () => {
         'message:text',
         expect.any(Function)
       );
+      expect(mockBotOn).toHaveBeenCalledWith(
+        'message:rich_message',
+        expect.any(Function)
+      );
+    });
+
+    it('dispatches supported commands received as Rich Messages', async () => {
+      const richHandler = mockBotOn.mock.calls.find(([event]) => event === 'message:rich_message')[1];
+      const command = bot.botConfig.commands.privateOnly.find(item => item.command === 'newride');
+      command.handler = jest.fn().mockResolvedValue();
+      const ctx = {
+        chat: { id: 100, type: 'private' },
+        from: { id: 200 },
+        message: {
+          message_id: 1,
+          rich_message: {
+            blocks: [{ type: 'paragraph', text: [
+              { type: 'bot_command', text: '/newride' }, ' title: Morning ride'
+            ] }]
+          }
+        }
+      };
+
+      await richHandler(ctx);
+
+      expect(command.handler).toHaveBeenCalledTimes(1);
+      expect(command.handler.mock.calls[0][0].message.text).toBe('/newride title: Morning ride');
     });
 
     it('falls through safely when a resolved main-menu action has no configured handler', async () => {

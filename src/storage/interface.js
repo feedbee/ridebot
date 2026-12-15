@@ -30,10 +30,12 @@
  * @property {string} title
  * @property {string} [category]
  * @property {string} [organizer]
+ * @property {string} [organizerHtml]
  * @property {Date} date
  * @property {RideRoute[]} [routes]
  * @property {string} [routeLink]
  * @property {string} [meetingPoint]
+ * @property {string} [meetingPointHtml]
  * @property {number} [distance]
  * @property {number} [duration]
  * @property {number} [speedMin]
@@ -41,6 +43,7 @@
  * @property {number} [cruisingSpeedMin]
  * @property {number} [cruisingSpeedMax]
  * @property {string} [additionalInfo]
+ * @property {string} [additionalInfoHtml]
  * @property {boolean} [cancelled]
  * @property {RideSettings} [settings]
  * @property {number} [groupId] - Telegram chat ID of the attached group

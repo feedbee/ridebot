@@ -423,6 +423,34 @@ describe('RideService', () => {
   });
 
   describe('Ride Creation from Parameters', () => {
+    it('stores formatted siblings supplied by the Telegram boundary', async () => {
+      const result = await rideService.createRideFromParams(
+        {
+          title: 'Formatted ride',
+          when: 'tomorrow 9am',
+          organizer: 'Fast Club',
+          meet: 'Main gate',
+          info: 'Bring lights'
+        },
+        123456,
+        testCreatorProfile,
+        {
+          formattedParams: {
+            organizer: { text: 'Fast Club', html: '<b>Fast Club</b>' },
+            meet: { text: 'Main gate', html: '<u>Main gate</u>' },
+            info: { text: 'Bring lights', html: 'Bring <i>lights</i>' }
+          }
+        }
+      );
+
+      expect(result.error).toBeNull();
+      expect(result.ride).toMatchObject({
+        organizerHtml: '<b>Fast Club</b>',
+        meetingPointHtml: '<u>Main gate</u>',
+        additionalInfoHtml: 'Bring <i>lights</i>'
+      });
+    });
+
     it('should create a ride from valid parameters', async () => {
       const params = {
         title: 'Sunday Morning Ride',
@@ -959,6 +987,60 @@ describe('RideService', () => {
   });
 
   describe('Ride Updates from Parameters', () => {
+    it('clears stale HTML through the generic update contract', async () => {
+      const ride = await rideService.createRide({
+        ...testRide,
+        meetingPointHtml: '<b>Test Location</b>'
+      });
+
+      const updated = await rideService.updateRide(ride.id, {
+        meetingPoint: 'Plain replacement'
+      });
+
+      expect(updated.meetingPointHtml).toBeNull();
+    });
+
+    it('replaces formatted content and clears stale HTML for plain updates', async () => {
+      const ride = await rideService.createRide({
+        ...testRide,
+        meetingPointHtml: '<b>Test Location</b>',
+        additionalInfoHtml: '<i>Bring lights and a jacket</i>'
+      });
+
+      const formatted = await rideService.updateRideFromParams(
+        ride.id,
+        { meet: 'New gate' },
+        123,
+        { formattedParams: { meet: { text: 'New gate', html: '<u>New gate</u>' } } }
+      );
+      expect(formatted.ride.meetingPointHtml).toBe('<u>New gate</u>');
+
+      const plain = await rideService.updateRideFromParams(
+        ride.id,
+        { meet: 'Plain gate', info: 'Plain info' },
+        123
+      );
+      expect(plain.ride.meetingPointHtml).toBeNull();
+      expect(plain.ride.additionalInfoHtml).toBeNull();
+    });
+
+    it('rejects formatted metadata that does not match the authoritative plain value', async () => {
+      const ride = await rideService.createRide({
+        ...testRide,
+        meetingPointHtml: '<b>Test Location</b>'
+      });
+
+      const result = await rideService.updateRideFromParams(
+        ride.id,
+        { meet: 'New gate' },
+        123,
+        { formattedParams: { meet: { text: 'Different gate', html: '<b>Different gate</b>' } } }
+      );
+
+      expect(result.ride.meetingPoint).toBe('New gate');
+      expect(result.ride.meetingPointHtml).toBeNull();
+    });
+
     it('should update a ride from valid parameters', async () => {
       // Create a ride first
       const ride = await rideService.createRide(testRide);
@@ -1178,7 +1260,10 @@ describe('RideService', () => {
         speedMax: 30,
         organizer: 'Org',
         category: 'road',
-        additionalInfo: 'Info'
+        additionalInfo: 'Info',
+        organizerHtml: '<b>Org</b>',
+        meetingPointHtml: '<u>Test Location</u>',
+        additionalInfoHtml: '<p><i>Info</i></p>'
       });
       const result = await rideService.duplicateRide(originalRide.id, {}, new UserProfile({ userId: 7, username: 'user7' }));
 
@@ -1195,6 +1280,29 @@ describe('RideService', () => {
       expect(result.ride.speedMin).toBe(26);
       expect(result.ride.speedMax).toBe(30);
       expect(result.ride.additionalInfo).toBe(originalRide.additionalInfo);
+      expect(result.ride.organizerHtml).toBe(originalRide.organizerHtml);
+      expect(result.ride.meetingPointHtml).toBe(originalRide.meetingPointHtml);
+      expect(result.ride.additionalInfoHtml).toBe(originalRide.additionalInfoHtml);
+    });
+
+    it('replaces or clears copied formatting when duplicate overrides fields', async () => {
+      const originalRide = await rideService.createRide({
+        ...testRide,
+        date: new Date('2030-03-15T15:00:00Z'),
+        meetingPointHtml: '<b>Test Location</b>',
+        additionalInfoHtml: '<i>Bring lights and a jacket</i>'
+      });
+
+      const result = await rideService.duplicateRide(
+        originalRide.id,
+        { meet: 'New gate', info: 'New info' },
+        new UserProfile({ userId: 7, username: 'user7' }),
+        { formattedParams: { info: { text: 'New info', html: '<u>New info</u>' } } }
+      );
+
+      expect(result.error).toBeNull();
+      expect(result.ride.meetingPointHtml).toBeUndefined();
+      expect(result.ride.additionalInfoHtml).toBe('<u>New info</u>');
     });
 
     it('should duplicate your own ride using the original ride settings snapshot', async () => {

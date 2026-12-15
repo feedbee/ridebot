@@ -64,6 +64,7 @@ const createMockContext = (userId = 123, chatId = 456, chatType = 'private', lan
     _test: { messages, deletedMessages, editedMessages }
   };
 
+  ctx.replyWithRichMessage = ({ html }) => ctx.reply(html);
   return ctx;
 };
 
@@ -120,6 +121,65 @@ describe.each(['en', 'ru'])('RideWizard Edge Cases (%s)', (language) => {
 
       // Should return early without error
       expect(ctx.reply).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('formatted text fields', () => {
+    const setState = (ctx, step, data = {}) => {
+      const key = wizard.getWizardStateKey(ctx.from.id, ctx.chat.id);
+      wizard.wizardStates.set(key, {
+        step,
+        data: { currentUser: ctx.from.id, ...data },
+        isUpdate: true,
+        errorMessageIds: [],
+        primaryMessageId: 10,
+        previewMessageId: 11
+      });
+      return wizard.wizardStates.get(key);
+    };
+
+    it('preserves Telegram entities for the meeting point', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      const state = setState(ctx, 'meet');
+      ctx.message = {
+        text: 'Main square',
+        entities: [{ type: 'bold', offset: 0, length: 4 }],
+        message_id: 1
+      };
+
+      await wizard.handleWizardInput(ctx);
+
+      expect(state.data.meetingPoint).toBe('Main square');
+      expect(state.data.meetingPointHtml).toBe('<b>Main</b> square');
+    });
+
+    it('preserves Rich Message paragraphs in additional information', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      const state = setState(ctx, 'info');
+      ctx.message = {
+        rich_message: {
+          blocks: [
+            { type: 'paragraph', text: 'Bring lights' },
+            { type: 'paragraph', text: { type: 'italic', text: 'Rain or shine' } }
+          ]
+        },
+        message_id: 1
+      };
+
+      await wizard.handleWizardInput(ctx);
+
+      expect(state.data.additionalInfo).toBe('Bring lights\nRain or shine');
+      expect(state.data.additionalInfoHtml).toBe('<p>Bring lights</p><p><i>Rain or shine</i></p>');
+    });
+
+    it('clears stale formatting when formatted content is replaced by plain text', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      const state = setState(ctx, 'meet', { meetingPointHtml: '<b>Old</b>' });
+      ctx.message = { text: 'New place', message_id: 1 };
+
+      await wizard.handleWizardInput(ctx);
+
+      expect(state.data.meetingPointHtml).toBeNull();
     });
   });
 

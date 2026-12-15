@@ -179,11 +179,14 @@ export class BaseCommandHandler {
   /**
    * Parse ride parameters from text and handle any unknown parameters
    * @param {import('grammy').Context} ctx - Grammy context
-   * @param {string} text - Text to parse
-   * @returns {Promise<{params: Object, hasUnknownParams: boolean}>} - Parsed parameters and unknown params status
+   * @param {string|Object} messageOrText - Telegram message or legacy plain text
+   * @returns {Promise<{params: Object, formattedParams: Object, hasUnknownParams: boolean}>} - Parsed parameters and formatting
    */
-  async parseRideParams(ctx, text) {
-    const { params, unknownParams } = RideParamsHelper.parseRideParams(text);
+  async parseRideParams(ctx, messageOrText) {
+    const message = typeof messageOrText === 'string'
+      ? { ...ctx.message, text: messageOrText }
+      : messageOrText;
+    const { params, formattedParams, unknownParams } = RideParamsHelper.parseFormattedRideParams(message);
     
     if (unknownParams.length > 0) {
       const validParams = RideParamsHelper.getValidParams(ctx.lang);
@@ -196,9 +199,22 @@ export class BaseCommandHandler {
         `${this.translate(ctx, 'commands.common.validParameters')}\n` +
         validParamsList
       );
-      return { params, hasUnknownParams: true };
+      return { params, formattedParams, hasUnknownParams: true };
     }
-    return { params, hasUnknownParams: false };
+    return { params, formattedParams, hasUnknownParams: false };
+  }
+
+  /**
+   * Build framework-independent service options for parsed ride parameters.
+   * @param {import('grammy').Context} ctx - Telegram context
+   * @param {Object} formattedParams - Optional formatted parameter DTOs
+   * @returns {Object} Service options
+   */
+  buildRideParamsOptions(ctx, formattedParams = {}) {
+    const options = {};
+    if (Object.keys(formattedParams).length > 0) options.formattedParams = formattedParams;
+    if (ctx.lang) options.language = ctx.lang;
+    return options;
   }
 
   /**

@@ -39,6 +39,7 @@ describe.each(['en', 'ru'])('FromStravaCommandHandler (%s)', (language) => {
 
     mockRideService = {
       createRide: jest.fn(),
+      updateRide: jest.fn(),
     };
     mockMessageFormatter = {};
 
@@ -161,15 +162,16 @@ describe.each(['en', 'ru'])('FromStravaCommandHandler (%s)', (language) => {
       mockParser.fetchEvent.mockResolvedValue({ id: EVENT_ID, title: 'Test' });
       mockParser.mapToRideData.mockReturnValue(MOCK_RIDE_DATA);
       mockStorage.getRideByStravaId.mockResolvedValue(existingRide);
-      mockStorage.updateRide.mockResolvedValue({ ...existingRide, title: 'Updated' });
+      mockRideService.updateRide.mockResolvedValue({ ...existingRide, title: 'Updated' });
     });
 
     it('updates the existing ride when same stravaId + user found', async () => {
       await handler.handle(mockCtx);
 
-      expect(mockStorage.updateRide).toHaveBeenCalledWith(
+      expect(mockRideService.updateRide).toHaveBeenCalledWith(
         'existing123',
-        expect.objectContaining({ updatedBy: 101 })
+        expect.any(Object),
+        101
       );
     });
 

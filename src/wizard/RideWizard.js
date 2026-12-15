@@ -6,6 +6,13 @@ import { DateParser } from '../utils/date-parser.js';
 import { getFieldConfig, FieldType, buildRideDataFromWizard } from './wizardFieldConfig.js';
 import { t } from '../i18n/index.js';
 import { UserProfile } from '../models/UserProfile.js';
+import { TelegramRichText } from '../utils/telegram-rich-text.js';
+
+const FORMATTED_FIELD_HTML_KEYS = Object.freeze({
+  organizer: 'organizerHtml',
+  meetingPoint: 'meetingPointHtml',
+  additionalInfo: 'additionalInfoHtml'
+});
 
 export class RideWizard {
   /**
@@ -110,16 +117,7 @@ export class RideWizard {
 
     // Send live preview FIRST so it appears above the wizard question.
     // If prefill data was provided (update/duplicate), render real content immediately.
-    const language = this.getContextLanguage(ctx);
-    const rideObj = this.buildPreviewRideObject(state);
-    const hasAnyData = Object.values(rideObj).some(v => v !== null);
-    const initialPreviewText = hasAnyData
-      ? this.messageFormatter.formatRidePreview(rideObj, language)
-      : this.translate(ctx, 'wizard.preview.placeholder');
-    const previewMsg = await ctx.reply(initialPreviewText, { parse_mode: 'HTML' });
-    if (previewMsg) {
-      state.previewMessageId = previewMsg.message_id;
-    }
+    await this.updatePreviewMessage(ctx, state);
 
     // Send initial wizard message and store its ID
     const message = await this.sendWizardStep(ctx);
@@ -287,12 +285,16 @@ export class RideWizard {
   }
 
   async handleWizardInput(ctx) {
-    // Skip if it's a command
-    if (ctx.message.text.startsWith('/')) return;
-
     const stateKey = this.getWizardStateKey(ctx.from.id, ctx.chat.id);
     const state = this.wizardStates.get(stateKey);
     if (!state) return;
+
+    const normalizedInput = TelegramRichText.fromMessage(ctx.message, {
+      allowBlocks: false
+    });
+
+    // Skip if it's a command
+    if (normalizedInput.text.startsWith('/')) return;
     
     // Wizards are only allowed in private chats
     if (ctx.chat.type !== 'private') {
@@ -313,6 +315,11 @@ export class RideWizard {
         return;
       }
 
+      const richInput = TelegramRichText.fromMessage(ctx.message, {
+        allowBlocks: fieldConfig.dataKey === 'additionalInfo'
+      });
+      const inputText = richInput.text;
+
       // If the step has no text validator (e.g. button-only BOOLEAN steps),
       // silently delete the user's message and leave the prompt unchanged.
       if (typeof fieldConfig.validator !== 'function') {
@@ -324,12 +331,12 @@ export class RideWizard {
       }
 
       // Handle dash (-) for clearable fields
-      if (fieldConfig.clearable && ctx.message.text === '-') {
+      if (fieldConfig.clearable && inputText === '-') {
         this.clearFieldValue(state, fieldConfig);
         state.step = fieldConfig.nextStep;
       } else {
         // Validate input
-        const validationResult = fieldConfig.validator(ctx.message.text);
+        const validationResult = fieldConfig.validator(inputText);
         
         if (!validationResult.valid) {
           shouldProceed = false;
@@ -340,18 +347,23 @@ export class RideWizard {
         
         // Set the value(s)
         this.setFieldValue(state, fieldConfig, validationResult.value);
+        this.setFormattedFieldValue(state, fieldConfig, richInput, ctx.message);
 
         if (!state.isUpdate && fieldConfig.dataKey === 'organizer') {
+          const submittedOrganizer = state.data.organizer;
           state.data.organizer = this.rideService.resolveCreateOrganizer(
             state.data.organizer,
             UserProfile.fromTelegramUser(ctx.from),
             { language: this.getContextLanguage(ctx) }
           );
+          if (state.data.organizer !== submittedOrganizer) {
+            state.data.organizerHtml = null;
+          }
         }
         
         // Handle post-processing (e.g., route parsing)
         if (fieldConfig.postProcess) {
-          state.step = await fieldConfig.postProcess(ctx.message.text, state);
+          state.step = await fieldConfig.postProcess(inputText, state);
         } else {
           state.step = fieldConfig.nextStep;
         }
@@ -390,7 +402,26 @@ export class RideWizard {
     } else {
       // Single key - always use undefined for consistency
       state.data[fieldConfig.dataKey] = undefined;
+      const htmlKey = FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey];
+      if (htmlKey) state.data[htmlKey] = null;
     }
+  }
+
+  /**
+   * Keep a formatted field's HTML sibling synchronized with its plain value.
+   * @param {Object} state - Wizard state
+   * @param {Object} fieldConfig - Current field configuration
+   * @param {{text: string, html: string}} richInput - Normalized Telegram input
+   * @param {Object} message - Original Telegram message
+   */
+  setFormattedFieldValue(state, fieldConfig, richInput, message) {
+    const htmlKey = FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey];
+    if (!htmlKey) return;
+
+    const hasRichStructure = Boolean(message?.rich_message)
+      && fieldConfig.dataKey === 'additionalInfo';
+    const hasInlineFormatting = richInput.html !== escapeHtml(richInput.text);
+    state.data[htmlKey] = hasRichStructure || hasInlineFormatting ? richInput.html : null;
   }
 
   /**
@@ -423,7 +454,9 @@ export class RideWizard {
       category:       d.category       ?? null,
       date:           d.datetime       ?? null,  // wizard key is 'datetime', formatter uses 'date'
       organizer:      d.organizer      ?? null,
+      organizerHtml:  d.organizerHtml  ?? null,
       meetingPoint:   d.meetingPoint   ?? null,
+      meetingPointHtml: d.meetingPointHtml ?? null,
       routes:         d.routes         ?? null,
       distance:       d.distance       ?? null,
       duration:       d.duration       ?? null,
@@ -431,7 +464,8 @@ export class RideWizard {
       speedMax:       d.speedMax       ?? null,
       cruisingSpeedMin: d.cruisingSpeedMin ?? null,
       cruisingSpeedMax: d.cruisingSpeedMax ?? null,
-      additionalInfo: d.additionalInfo ?? null
+      additionalInfo: d.additionalInfo ?? null,
+      additionalInfoHtml: d.additionalInfoHtml ?? null
     };
   }
 
@@ -446,12 +480,13 @@ export class RideWizard {
     const rideObj = this.buildPreviewRideObject(state);
     const hasAnyData = Object.values(rideObj).some(v => v !== null);
     const previewText = hasAnyData
-      ? this.messageFormatter.formatRidePreview(rideObj, language)
+      ? this.messageFormatter.formatRidePreview(rideObj, language, { rich: true })
       : this.translate(ctx, 'wizard.preview.placeholder');
+    const preview = { html: previewText };
 
     if (!state.previewMessageId) {
       try {
-        const msg = await ctx.reply(previewText, { parse_mode: 'HTML' });
+        const msg = await ctx.replyWithRichMessage(preview);
         state.previewMessageId = msg.message_id;
       } catch (err) {
         console.error('Error sending preview message:', err);
@@ -460,9 +495,7 @@ export class RideWizard {
     }
 
     try {
-      await ctx.api.editMessageText(ctx.chat.id, state.previewMessageId, previewText, {
-        parse_mode: 'HTML'
-      });
+      await ctx.api.editMessageText(ctx.chat.id, state.previewMessageId, preview);
     } catch (err) {
       // Silently ignore "message is not modified" errors (content unchanged, e.g. back navigation)
       if (err.description?.includes('message is not modified') ||
@@ -471,7 +504,8 @@ export class RideWizard {
       }
       console.error('Error editing preview message, re-sending:', err);
       try {
-        const msg = await ctx.reply(previewText, { parse_mode: 'HTML' });
+        const msg = await ctx.replyWithRichMessage(preview);
+        await this._deletePreviewMessage(ctx, state);
         state.previewMessageId = msg.message_id;
       } catch (sendErr) {
         console.error('Error re-sending preview message:', sendErr);
@@ -509,7 +543,17 @@ export class RideWizard {
       // Add current value if exists
       const currentValue = this.getCurrentValueDisplay(state, fieldConfig, ctx);
       if (currentValue) {
-        message += `\n\n${this.translate(ctx, 'wizard.messages.currentValue')}: ${currentValue}`;
+        const label = this.translate(ctx, 'wizard.messages.currentValue');
+        const html = state.data[FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey]];
+        if (html) {
+          const value = TelegramRichText.renderField(html, state.data[fieldConfig.dataKey], {
+            allowBlocks: fieldConfig.dataKey === 'additionalInfo'
+          });
+          const prompt = message.replace(/\n/g, '<br>');
+          message = { html: `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}` };
+        } else {
+          message += `\n\n${label}: ${currentValue}`;
+        }
       }
 
       // Build keyboard based on field type
@@ -675,36 +719,41 @@ export class RideWizard {
    * Send or edit wizard message
    * @param {Object} ctx - Grammy context
    * @param {Object} state - Wizard state
-   * @param {string} message - Message text
+   * @param {string|{html: string}} message - Message text or Rich Message
    * @param {InlineKeyboard} keyboard - Keyboard
    * @param {boolean} edit - Whether to edit existing message
    */
   async sendOrEditMessage(ctx, state, message, keyboard, edit) {
+    const options = { reply_markup: keyboard };
+    const isRich = typeof message !== 'string';
+    if (!isRich) options.parse_mode = 'HTML';
+    const send = () => isRich ? ctx.replyWithRichMessage(message, options) : ctx.reply(message, options);
     try {
       let sentMessage;
       if (edit && state.primaryMessageId) {
         // Update existing message
         try {
-          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, message, {
-            parse_mode: 'HTML',
-            reply_markup: keyboard
-          });
+          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, message, options);
         } catch (error) {
+          if (error.description?.includes('message is not modified') ||
+              error.message?.includes('message is not modified')) {
+            return null;
+          }
           console.error('Error updating wizard message:', error);
           
           // If update fails (e.g., message too old), send a new message
-          sentMessage = await ctx.reply(message, {
-            parse_mode: 'HTML',
-            reply_markup: keyboard
-          });
+          const previousMessageId = state.primaryMessageId;
+          sentMessage = await send();
           state.primaryMessageId = sentMessage.message_id;
+          try {
+            await ctx.api.deleteMessage(ctx.chat.id, previousMessageId);
+          } catch (deleteError) {
+            console.error('Error deleting replaced wizard message:', deleteError);
+          }
         }
       } else {
         // Send new message
-        sentMessage = await ctx.reply(message, {
-          parse_mode: 'HTML',
-          reply_markup: keyboard
-        });
+        sentMessage = await send();
         state.primaryMessageId = sentMessage.message_id;
       }
       return sentMessage;

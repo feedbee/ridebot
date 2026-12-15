@@ -350,7 +350,9 @@ export function buildRideDataFromWizard(wizardData, metadata = {}) {
     category: wizardData.category,
     date: wizardData.datetime,
     organizer: wizardData.organizer,
+    organizerHtml: wizardData.organizerHtml,
     meetingPoint: wizardData.meetingPoint,
+    meetingPointHtml: wizardData.meetingPointHtml,
     routes: wizardData.routes,
     routeLink: wizardData.routes?.[0]?.url,
     distance: wizardData.distance,
@@ -359,7 +361,8 @@ export function buildRideDataFromWizard(wizardData, metadata = {}) {
     speedMax: wizardData.speedMax,
     cruisingSpeedMin: wizardData.cruisingSpeedMin,
     cruisingSpeedMax: wizardData.cruisingSpeedMax,
-    additionalInfo: wizardData.additionalInfo
+    additionalInfo: wizardData.additionalInfo,
+    additionalInfoHtml: wizardData.additionalInfoHtml
   };
 
   if (wizardData.settings !== undefined) {

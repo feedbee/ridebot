@@ -32,10 +32,10 @@ export class DuplicateRideCommandHandler extends BaseCommandHandler {
 
     // If parameters are provided, use the parameter-based approach
     if (ctx.message.text.includes('\n')) {
-      const { params, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message.text);
+      const { params, formattedParams, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message);
       if (hasUnknownParams) return;
       
-      return this.handleWithParams(ctx, ride, params);
+      return this.handleWithParams(ctx, ride, params, formattedParams);
     }
 
     await this.startDuplicateWizard(ctx, ride);
@@ -70,8 +70,10 @@ export class DuplicateRideCommandHandler extends BaseCommandHandler {
       title: ride.title,
       category: ride.category,
       organizer: ride.organizer,
+      organizerHtml: ride.organizerHtml,
       datetime: tomorrow,
       meetingPoint: ride.meetingPoint,
+      meetingPointHtml: ride.meetingPointHtml,
       routes: getRideRoutes(ride),
       distance: ride.distance,
       duration: ride.duration,
@@ -80,6 +82,7 @@ export class DuplicateRideCommandHandler extends BaseCommandHandler {
       cruisingSpeedMin: ride.cruisingSpeedMin,
       cruisingSpeedMax: ride.cruisingSpeedMax,
       additionalInfo: ride.additionalInfo,
+      additionalInfoHtml: ride.additionalInfoHtml,
       settings: SettingsService.getRideSettingsSnapshot(ride)
     };
   }
@@ -97,12 +100,15 @@ export class DuplicateRideCommandHandler extends BaseCommandHandler {
    * @param {Object} originalRide - Original ride object
    * @param {Object} params - Command parameters
    */
-  async handleWithParams(ctx, originalRide, params) {
+  async handleWithParams(ctx, originalRide, params, formattedParams = {}) {
     const creatorProfile = UserProfile.fromTelegramUser(ctx.from);
     // Use the RideService duplicateRide method which handles all the logic
-    const { ride, error } = ctx.lang
-      ? await this.rideService.duplicateRide(originalRide.id, params, creatorProfile, { language: ctx.lang })
-      : await this.rideService.duplicateRide(originalRide.id, params, creatorProfile);
+    const { ride, error } = await this.rideService.duplicateRide(
+      originalRide.id,
+      params,
+      creatorProfile,
+      this.buildRideParamsOptions(ctx, formattedParams)
+    );
 
     if (error) {
       await ctx.reply(error);

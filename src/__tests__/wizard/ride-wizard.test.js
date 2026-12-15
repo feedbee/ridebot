@@ -104,6 +104,7 @@ const createMockContext = (userId = 123, chatId = 456, chatType = 'private', lan
     }
   };
 
+  ctx.replyWithRichMessage = ({ html }) => ctx.reply(html);
   return ctx;
 };
 

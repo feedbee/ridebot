@@ -17,6 +17,33 @@ const SELF_ORGANIZER_REFERENCES = new Set([
   'сама'
 ]);
 
+const FORMATTED_PARAM_FIELDS = Object.freeze({
+  organizer: { valueKey: 'organizer', htmlKey: 'organizerHtml' },
+  meet: { valueKey: 'meetingPoint', htmlKey: 'meetingPointHtml' },
+  info: { valueKey: 'additionalInfo', htmlKey: 'additionalInfoHtml' }
+});
+
+function applyFormattedParamFields(target, params, formattedParams = {}, clearMissing = false) {
+  for (const [paramKey, { htmlKey }] of Object.entries(FORMATTED_PARAM_FIELDS)) {
+    if (params[paramKey] === undefined) continue;
+    const formattedValue = formattedParams[paramKey];
+    const html = formattedValue?.html;
+    if (formattedValue?.text === params[paramKey] && typeof html === 'string' && html.length > 0) {
+      target[htmlKey] = html;
+    } else if (clearMissing) {
+      target[htmlKey] = null;
+    }
+  }
+}
+
+function clearStaleFormattedFields(updates) {
+  for (const { valueKey, htmlKey } of Object.values(FORMATTED_PARAM_FIELDS)) {
+    if (Object.hasOwn(updates, valueKey) && !Object.hasOwn(updates, htmlKey)) {
+      updates[htmlKey] = null;
+    }
+  }
+}
+
 /**
  * Service class for managing rides and their messages
  */
@@ -70,6 +97,7 @@ export class RideService {
    */
   async updateRide(rideId, updates, userId = null) {
     let updatesToApply = { ...updates };
+    clearStaleFormattedFields(updatesToApply);
 
     if (
       updatesToApply.settings !== undefined
@@ -237,9 +265,13 @@ export class RideService {
         messages: [], // Initialize with empty array
         createdBy: creatorProfile.userId
       };
+
+      applyFormattedParamFields(rideData, params, options.formattedParams);
       
       // Set organizer name - use provided value or default to creator's name
+      const inputOrganizer = rideData.organizer;
       rideData.organizer = this.resolveCreateOrganizer(rideData.organizer, creatorProfile, { language });
+      if (rideData.organizer !== inputOrganizer) rideData.organizerHtml = null;
 
       const ride = await this.createRide(rideData, creatorProfile);
       return { ride, error: null };
@@ -309,6 +341,7 @@ export class RideService {
       if (error) return { ride: null, error };
       
       const updates = { ...data };
+      applyFormattedParamFields(updates, params, options.formattedParams, true);
       
       const routeProcessingError = await this.processRoutesData(updates, params, { language });
       if (routeProcessingError) return { ride: null, error: routeProcessingError };
@@ -396,8 +429,21 @@ export class RideService {
       });
     }
 
+    const formattedParams = { ...(options.formattedParams || {}) };
+    for (const [paramKey, { valueKey, htmlKey }] of Object.entries(FORMATTED_PARAM_FIELDS)) {
+      if (params[paramKey] === undefined && originalRide[htmlKey]) {
+        formattedParams[paramKey] = {
+          text: originalRide[valueKey],
+          html: originalRide[htmlKey]
+        };
+      }
+    }
+
     // Use existing createRideFromParams to handle all the validation and processing
-    return await this.createRideFromParams(mergedParams, null, creatorProfile, { language });
+    return await this.createRideFromParams(mergedParams, null, creatorProfile, {
+      language,
+      formattedParams
+    });
   }
   async processRoutesData(data, params, options = {}) {
     if (!data._requiresRouteProcessing) {

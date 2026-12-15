@@ -31,10 +31,10 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
 
     // If parameters are provided, use the parameter-based approach
     if (ctx.message.text.includes('\n')) {
-      const { params, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message.text);
+      const { params, formattedParams, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message);
       if (hasUnknownParams) return;
       
-      return this.handleWithParams(ctx, ride, params);
+      return this.handleWithParams(ctx, ride, params, formattedParams);
     }
 
     await this.startUpdateWizard(ctx, ride);
@@ -67,8 +67,10 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
       title: ride.title,
       category: ride.category || DEFAULT_CATEGORY,
       organizer: ride.organizer,
+      organizerHtml: ride.organizerHtml,
       datetime: ride.date,
       meetingPoint: ride.meetingPoint,
+      meetingPointHtml: ride.meetingPointHtml,
       routes: getRideRoutes(ride),
       distance: ride.distance,
       duration: ride.duration,
@@ -76,7 +78,8 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
       speedMax: ride.speedMax,
       cruisingSpeedMin: ride.cruisingSpeedMin,
       cruisingSpeedMax: ride.cruisingSpeedMax,
-      additionalInfo: ride.additionalInfo
+      additionalInfo: ride.additionalInfo,
+      additionalInfoHtml: ride.additionalInfoHtml
     };
   }
 
@@ -93,10 +96,13 @@ export class UpdateRideCommandHandler extends BaseCommandHandler {
    * @param {Object} ride - Ride object
    * @param {Object} params - Command parameters
    */
-  async handleWithParams(ctx, ride, params) {
-    const { ride: updatedRide, error } = ctx.lang
-      ? await this.rideService.updateRideFromParams(ride.id, params, ctx.from.id, { language: ctx.lang })
-      : await this.rideService.updateRideFromParams(ride.id, params, ctx.from.id);
+  async handleWithParams(ctx, ride, params, formattedParams = {}) {
+    const { ride: updatedRide, error } = await this.rideService.updateRideFromParams(
+      ride.id,
+      params,
+      ctx.from.id,
+      this.buildRideParamsOptions(ctx, formattedParams)
+    );
 
     if (error) {
       await ctx.reply(error);

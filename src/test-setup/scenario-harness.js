@@ -66,6 +66,7 @@ function createMockGrammyRuntime() {
   const commands = new Map();
   const callbacks = [];
   const messageTextHandlers = [];
+  const richMessageHandlers = [];
 
   const botApi = {
     setMyCommands: jest.fn().mockResolvedValue(true),
@@ -92,6 +93,8 @@ function createMockGrammyRuntime() {
     on: jest.fn((eventName, handler) => {
       if (eventName === 'message:text') {
         messageTextHandlers.push(handler);
+      } else if (eventName === 'message:rich_message') {
+        richMessageHandlers.push(handler);
       }
       return botInstance;
     }),
@@ -102,6 +105,7 @@ function createMockGrammyRuntime() {
     commands,
     callbacks,
     messageTextHandlers,
+    richMessageHandlers,
     botApi,
     botInstance,
   };
@@ -353,6 +357,26 @@ export async function createScenarioHarness() {
     return ctx;
   };
 
+  const dispatchRichMessage = async ({ richMessage, chat, from } = {}) => {
+    const effectiveChat = chat || { id: 100, type: 'private' };
+    const effectiveFrom = from || { id: 200, first_name: 'Test', last_name: 'User', username: 'testuser' };
+    const message = {
+      message_id: nextMessageId++,
+      rich_message: richMessage,
+      chat: effectiveChat,
+      from: effectiveFrom
+    };
+    const ctx = createCtx({ chat: effectiveChat, from: effectiveFrom, message });
+
+    await runWithMiddlewares(ctx, async () => {
+      for (const handler of runtime.richMessageHandlers) {
+        await handler(ctx);
+      }
+    });
+
+    return ctx;
+  };
+
   const dispatchCallback = async ({ data, chat, from, message } = {}) => {
     const effectiveChat = chat || { id: 100, type: 'private' };
     const effectiveFrom = from || { id: 200, first_name: 'Test', last_name: 'User', username: 'testuser' };
@@ -393,6 +417,7 @@ export async function createScenarioHarness() {
     outbox,
     runtime,
     dispatchMessage,
+    dispatchRichMessage,
     dispatchCallback,
     listRides,
     getRide,

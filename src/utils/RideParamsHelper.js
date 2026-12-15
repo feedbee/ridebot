@@ -1,5 +1,9 @@
 import { config } from '../config.js';
 import { t } from '../i18n/index.js';
+import { escapeHtml } from './html-escape.js';
+import { TelegramRichText } from './telegram-rich-text.js';
+
+const FORMATTED_PARAMS = new Set(['organizer', 'meet', 'info']);
 
 export class RideParamsHelper {
   /**
@@ -74,5 +78,52 @@ export class RideParamsHelper {
     }
 
     return { params, unknownParams };
+  }
+
+  /**
+   * Parse command parameters and preserve formatting for supported value spans.
+   * The existing plain parser result remains unchanged.
+   * @param {Object} message - Telegram text or Rich Message payload
+   * @returns {{params: Object, unknownParams: string[], formattedParams: Object, text: string}}
+   */
+  static parseFormattedRideParams(message) {
+    const source = TelegramRichText.toTextMessage(message);
+    const parsed = this.parseRideParams(source.text);
+    const formattedParams = {};
+    const lines = source.text.split('\n');
+    let lineOffset = (lines[0]?.length || 0) + 1;
+
+    for (const line of lines.slice(1)) {
+      const match = line.match(/^\s*([\w.]+)\s*:\s*(.+)$/);
+      const canonicalKey = match ? this.normalizeParamKey(match[1]) : null;
+      if (canonicalKey && FORMATTED_PARAMS.has(canonicalKey)) {
+        delete formattedParams[canonicalKey];
+        const rawValue = match[2];
+        const leadingWhitespace = rawValue.length - rawValue.trimStart().length;
+        const value = rawValue.trim();
+        const valueStartInLine = line.lastIndexOf(rawValue) + leadingWhitespace;
+        const start = lineOffset + valueStartInLine;
+        const end = start + value.length;
+        const entities = source.entities.flatMap(entity => {
+          const entityStart = entity.offset;
+          const entityEnd = entity.offset + entity.length;
+          const clippedStart = Math.max(start, entityStart);
+          const clippedEnd = Math.min(end, entityEnd);
+          if (clippedStart >= clippedEnd) return [];
+          return [{
+            ...entity,
+            offset: clippedStart - start,
+            length: clippedEnd - clippedStart
+          }];
+        });
+        const formatted = TelegramRichText.fromText(value, entities, {
+          allowBlocks: canonicalKey === 'info'
+        });
+        if (formatted.html !== escapeHtml(value)) formattedParams[canonicalKey] = formatted;
+      }
+      lineOffset += line.length + 1;
+    }
+
+    return { ...parsed, formattedParams, text: source.text };
   }
 } 

@@ -5,6 +5,86 @@
 import { RideParamsHelper } from '../../utils/RideParamsHelper.js';
 
 describe('RideParamsHelper', () => {
+  describe('parseFormattedRideParams', () => {
+    it('preserves formatting only inside supported parameter values', () => {
+      const text = '/newride\ntitle: Plain title\nmeet: Main gate\ninfo: Bring lights';
+      const meetOffset = text.indexOf('Main gate');
+      const lightsOffset = text.indexOf('lights');
+
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text,
+        entities: [
+          { type: 'bold', offset: meetOffset, length: 'Main gate'.length },
+          { type: 'italic', offset: lightsOffset, length: 'lights'.length },
+          { type: 'underline', offset: text.indexOf('title'), length: 'title'.length }
+        ]
+      });
+
+      expect(result.params).toMatchObject({
+        title: 'Plain title',
+        meet: 'Main gate',
+        info: 'Bring lights'
+      });
+      expect(result.formattedParams).toEqual({
+        meet: { text: 'Main gate', html: '<b>Main gate</b>' },
+        info: { text: 'Bring lights', html: 'Bring <i>lights</i>' }
+      });
+    });
+
+    it('trims text and formatting together', () => {
+      const text = '/updateride #abc\norganizer:   Fast Club   ';
+      const offset = text.indexOf('Fast Club');
+
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text,
+        entities: [{ type: 'bold', offset, length: 'Fast Club'.length }]
+      });
+
+      expect(result.params.organizer).toBe('Fast Club');
+      expect(result.formattedParams.organizer).toEqual({
+        text: 'Fast Club',
+        html: '<b>Fast Club</b>'
+      });
+    });
+
+    it('accepts a Rich Message command and preserves inline formatting', () => {
+      const result = RideParamsHelper.parseFormattedRideParams({
+        rich_message: {
+          blocks: [
+            { type: 'paragraph', text: { type: 'bot_command', bot_command: '/updateride', text: '/updateride #abc' } },
+            { type: 'paragraph', text: ['meet: Central ', { type: 'underline', text: 'Station' }] },
+            { type: 'paragraph', text: ['info: ', { type: 'spoiler', text: 'Secret route' }] }
+          ]
+        }
+      });
+
+      expect(result.params).toMatchObject({ meet: 'Central Station', info: 'Secret route' });
+      expect(result.formattedParams).toEqual({
+        meet: { text: 'Central Station', html: 'Central <u>Station</u>' },
+        info: { text: 'Secret route', html: '<tg-spoiler>Secret route</tg-spoiler>' }
+      });
+    });
+
+    it('omits HTML metadata for unformatted supported values', () => {
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text: '/newride\nmeet: Main gate'
+      });
+
+      expect(result.formattedParams).toEqual({});
+    });
+
+    it('lets a repeated plain value replace both text and earlier formatting', () => {
+      const text = '/updateride #abc\nmeet: Bold gate\nmeet: Plain gate';
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text,
+        entities: [{ type: 'bold', offset: text.indexOf('Bold gate'), length: 9 }]
+      });
+
+      expect(result.params.meet).toBe('Plain gate');
+      expect(result.formattedParams).toEqual({});
+    });
+  });
+
   describe('VALID_PARAMS', () => {
     it('should define all required ride parameters', () => {
       expect(RideParamsHelper.VALID_PARAMS).toBeDefined();

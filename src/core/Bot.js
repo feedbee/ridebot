@@ -36,6 +36,9 @@ import { TelegramConversationLogger } from '../telegram/TelegramConversationLogg
 import { resolveMainMenuAction } from '../telegram/MainMenuKeyboard.js';
 import { CalendarEventService } from '../services/CalendarEventService.js';
 import { CalendarCommandHandler } from '../commands/CalendarCommandHandler.js';
+import { TelegramRichText } from '../utils/telegram-rich-text.js';
+
+const RICH_MESSAGE_COMMANDS = new Set(['newride', 'updateride', 'dupride']);
 
 /**
  * Core Bot class that coordinates all components
@@ -219,6 +222,33 @@ export class Bot {
 
       await this.wizard.handleWizardInput(ctx);
       await this.aiRideHandler.handleTextInput(ctx);
+    });
+
+    this.bot.on('message:rich_message', async (ctx) => {
+      const normalized = TelegramRichText.toTextMessage(ctx.message);
+      const commandMatch = normalized.text.match(/^\/(\w+)(?:@(\w+))?(?=\s|$)/);
+      const commandName = commandMatch?.[1]?.toLowerCase();
+      const target = commandMatch?.[2]?.toLowerCase();
+      const isBotCommand = normalized.entities.some(entity =>
+        entity.type === 'bot_command' && entity.offset === 0 && entity.length === commandMatch?.[0].length
+      );
+
+      if (isBotCommand && (!target || target === ctx.me?.username?.toLowerCase())
+          && ctx.chat?.type === 'private' && RICH_MESSAGE_COMMANDS.has(commandName)) {
+        const command = this.botConfig.commands.privateOnly
+          .find(item => item.command === commandName);
+        if (command) {
+          const normalizedCtx = Object.create(ctx);
+          Object.defineProperty(normalizedCtx, 'message', {
+            value: { ...ctx.message, text: normalized.text, entities: normalized.entities },
+            enumerable: true
+          });
+          await command.handler(normalizedCtx);
+          return;
+        }
+      }
+
+      await this.wizard.handleWizardInput(ctx);
     });
   }
 

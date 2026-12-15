@@ -63,6 +63,7 @@ const createMockContext = (userId = 123, chatId = 456, chatType = 'private', lan
     _test: { messages, deletedMessages, editedMessages }
   };
 
+  ctx.replyWithRichMessage = ({ html }) => ctx.reply(html);
   return ctx;
 };
 
@@ -125,7 +126,9 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
         category: 'road',
         date: date,              // mapped from 'datetime'
         organizer: 'Jane',
+        organizerHtml: null,
         meetingPoint: 'Park',
+        meetingPointHtml: null,
         routes: [{ url: 'https://strava.com/routes/1' }],
         distance: 45,
         duration: 90,
@@ -133,7 +136,8 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
         speedMax: 28,
         cruisingSpeedMin: 29,
         cruisingSpeedMax: 32,
-        additionalInfo: 'Bring lights'
+        additionalInfo: 'Bring lights',
+        additionalInfoHtml: null
       });
     });
 
@@ -189,6 +193,34 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
   });
 
   describe('preview updates on step advance', () => {
+    it('does not send a duplicate prompt when Telegram reports unchanged content', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      ctx.api.editMessageText.mockRejectedValueOnce(new Error('message is not modified'));
+      const state = { primaryMessageId: 10 };
+
+      await wizard.sendOrEditMessage(ctx, state, { html: '<p>Lights</p>' }, undefined, true);
+
+      expect(ctx.reply).not.toHaveBeenCalled();
+      expect(state.primaryMessageId).toBe(10);
+    });
+
+    it('shows the saved Rich Text in the field prompt when going back from confirmation', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      const html = '<p><b>Lights</b></p><blockquote>Ride safely</blockquote>';
+      await wizard.startWizard(ctx, {
+        title: 'Ride', additionalInfo: 'Lights\nRide safely', additionalInfoHtml: html
+      });
+      wizard.wizardStates.get(wizard.getWizardStateKey(ctx.from.id, ctx.chat.id)).step = 'confirm';
+      ctx.match = ['wizard:back', 'back'];
+
+      await wizard.handleWizardAction(ctx);
+
+      const prompt = ctx._test.editedMessages.at(-1);
+      expect(prompt.text.html).toContain(html);
+      expect(prompt.reply_markup).toBeDefined();
+      expect(prompt.parse_mode).toBeUndefined();
+    });
+
     it('updates preview after entering title', async () => {
       const ctx = createMockContext(123, 456, 'private', language);
       await wizard.startWizard(ctx);
@@ -199,13 +231,13 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       // formatRidePreview should have been called with title data
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalledWith(
         expect.objectContaining({ title: 'Evening Ride' }),
-        language
+        language, { rich: true }
       );
 
       // editMessageText called for the preview (previewMessageId = 1)
       const previewEdits = ctx._test.editedMessages.filter(m => m.message_id === 1);
       expect(previewEdits.length).toBeGreaterThan(0);
-      expect(previewEdits[previewEdits.length - 1].text).toBe('<preview text>');
+      expect(previewEdits[previewEdits.length - 1].text).toEqual({ html: '<preview text>' });
     });
 
     it('updates preview after category button click', async () => {
@@ -221,7 +253,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
 
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalledWith(
         expect.objectContaining({ category: 'road' }),
-        language
+        language, { rich: true }
       );
     });
 
@@ -254,7 +286,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
 
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
         expect.objectContaining({ organizer: 'Test User (@testuser)' }),
-        language
+        language, { rich: true }
       );
     });
   });
@@ -310,7 +342,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       expect(state.data.organizer).toBe('Test User (@testuser)');
       expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
         expect.objectContaining({ organizer: 'Test User (@testuser)' }),
-        language
+        language, { rich: true }
       );
     });
   });

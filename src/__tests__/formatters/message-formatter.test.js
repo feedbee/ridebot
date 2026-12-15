@@ -214,6 +214,15 @@ describe('MessageFormatter', () => {
   });
   
   describe('formatRideMessage', () => {
+    it('does not interpret template placeholders inside ride fields', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: 'abc', title: 'Route {id} $&', date: new Date(),
+        additionalInfo: 'Meet at {footerBlock}'
+      }, null, { lang: 'en' });
+      expect(result).toContain('Route {id} $&amp;');
+      expect(result).toContain('Meet at {footerBlock}');
+      expect(result).toContain('🎫 #Ride #abc');
+    });
     afterEach(() => {
       jest.restoreAllMocks();
     });
@@ -303,6 +312,62 @@ describe('MessageFormatter', () => {
       expect(result).toContain('Bring lights and a jacket');
       expect(messageFormatter.formatDuration).toHaveBeenCalledWith(120, 'en');
       expect(messageFormatter.formatSpeedRange).toHaveBeenCalledWith(25, 30, 'en');
+    });
+
+    it('renders sanitized rich text siblings instead of escaping them', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123',
+        title: 'Formatted ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        organizer: 'Fast Club',
+        organizerHtml: '<b>Fast Club</b>',
+        meetingPoint: 'Main gate',
+        meetingPointHtml: '<a href="https://example.com">Main gate</a>',
+        additionalInfo: 'Bring lights\nRain or shine',
+        additionalInfoHtml: '<p>Bring <i>lights</i></p><blockquote>Rain or shine</blockquote>'
+      }, { joined: [], thinking: [], skipped: [] });
+
+      expect(result).toContain('Organizer: <b>Fast Club</b>');
+      expect(result).toContain('Meeting point: <a href="https://example.com">Main gate</a>');
+      expect(result).toContain('<p>Bring <i>lights</i></p>');
+      expect(result).toContain('<blockquote>Rain or shine</blockquote>');
+    });
+
+    it('does not nest a block appearing after inline additional text inside a paragraph', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123',
+        title: 'Formatted ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        additionalInfo: 'Intro\nQuoted',
+        additionalInfoHtml: 'Intro\n<blockquote>Quoted</blockquote>'
+      }, { joined: [], thinking: [], skipped: [] });
+
+      expect(result).toContain('Additional info:</p>\nIntro<br><blockquote>Quoted</blockquote>');
+      expect(result).not.toContain('<p>ℹ️ Additional info: Intro');
+    });
+
+    it('falls back to escaped plain text when stored rich HTML is unsafe', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123',
+        title: 'Safe ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        meetingPoint: '<Main gate>',
+        meetingPointHtml: '<script>alert(1)</script>'
+      }, { joined: [], thinking: [], skipped: [] });
+
+      expect(result).toContain('&lt;Main gate&gt;');
+      expect(result).not.toContain('<script>');
+    });
+
+    it('escapes the ride identifier in the footer', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '<unsafe>',
+        title: 'Safe ride',
+        date: new Date('2025-03-30T10:00:00Z')
+      }, { joined: [], thinking: [], skipped: [] });
+
+      expect(result).toContain('#Ride #&lt;unsafe&gt;');
+      expect(result).not.toContain('#Ride #<unsafe>');
     });
     
     it.each(['en', 'ru'])('should format ride message with cancelled status (%s)', (language) => {
@@ -822,6 +887,44 @@ describe('MessageFormatter', () => {
   });
 
   describe('formatRidePreview', () => {
+    it('preserves line breaks in rich text while leaving preformatted code intact', () => {
+      const result = messageFormatter.formatRidePreview({
+        title: 'Ride',
+        additionalInfo: 'First\n\nSecond\n09:45\n10:00',
+        additionalInfoHtml: '<p><b>First</b>\n\nSecond</p><pre><code>09:45\n10:00</code></pre>'
+      }, 'en', { rich: true });
+
+      expect(result).toContain('<p><b>First</b><br><br>Second</p><pre><code>09:45\n10:00</code></pre>');
+    });
+    it('uses the announcement layout and preserves native lists in the Rich Message preview', () => {
+      const ride = {
+        id: '123',
+        title: 'Sunday ride',
+        date: new Date('2025-03-30T10:00:00Z'),
+        additionalInfo: 'Lights\nWater',
+        additionalInfoHtml: '<ul><li><p>Lights</p></li><li><p>Water</p></li></ul>'
+      };
+      const preview = messageFormatter.formatRidePreview(ride, 'en', { rich: true });
+      const announcement = messageFormatter.formatRideMessage(ride, null, { lang: 'en' });
+      expect(preview).toContain(ride.additionalInfoHtml);
+      expect(preview).toContain('<tg-time ');
+      expect(announcement.startsWith(preview)).toBe(true);
+    });
+
+    it('shows supported formatting without Rich Message-only container tags', () => {
+      const result = messageFormatter.formatRidePreview({
+        title: 'Test',
+        meetingPoint: 'Main gate',
+        meetingPointHtml: '<b>Main gate</b>',
+        additionalInfo: 'Lights\nWater',
+        additionalInfoHtml: '<p><i>Lights</i></p><ul><li><p>Water</p></li></ul>'
+      }, 'en');
+
+      expect(result).toContain('<b>Main gate</b>');
+      expect(result).toContain('<i>Lights</i><br><br>• Water');
+      expect(result).not.toMatch(/<\/?(?:p|ul|li)>/);
+    });
+
     it.each(['en', 'ru'])('returns placeholder when title is null (%s)', (language) => {
       const result = messageFormatter.formatRidePreview({ title: null }, language);
       expect(result).toBe(tr(language, 'wizard.preview.placeholder'));

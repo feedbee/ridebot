@@ -6,6 +6,87 @@ import { getCategoryLabel } from '../utils/category-utils.js';
 import { t } from '../i18n/index.js';
 import { formatSpeed } from '../utils/speed-utils.js';
 import { getDerivedRouteLabel, getRideRoutes } from '../utils/route-links.js';
+import { TelegramRichText } from '../utils/telegram-rich-text.js';
+import * as cheerio from 'cheerio';
+
+function compactRideParagraphs(html) {
+  return html.replace('</h3>\n<p>', '</h3>\n<p><br>').replace(/<\/p>\s*<p>/g, '<br><br>');
+}
+
+function truncateHtml(html, maxLength, marker) {
+  if (visibleHtmlLength(html) <= maxLength) return html;
+  const tokens = html.match(/<[^>]+>|&(?:#\d+|#x[\da-f]+|\w+);|[^<&]|[<&]/giu) || [];
+  const stack = [];
+  let result = '';
+  let visibleLength = 0;
+  const markerHtml = `<p>${escapeHtml(marker.trim())}</p>`;
+  const markerLength = visibleHtmlLength(markerHtml);
+
+  for (const token of tokens) {
+    const closing = token.match(/^<\/([a-z-]+)>$/i);
+    const opening = token.match(/^<([a-z-]+)(?:\s[^>]*)?>$/i);
+    const selfClosing = /^<(?:br|hr)\s*\/?\s*>$/i.test(token);
+    const nextStack = [...stack];
+    if (closing) {
+      if (nextStack.at(-1) === closing[1].toLowerCase()) nextStack.pop();
+    } else if (opening && !selfClosing) {
+      nextStack.push(opening[1].toLowerCase());
+    }
+    const tokenLength = visibleTokenLength(token);
+    const closingLength = nextStack.filter(tag => ['p', 'pre', 'blockquote', 'li'].includes(tag)).length;
+    if (visibleLength + tokenLength + markerLength + closingLength > maxLength) break;
+    result += token;
+    visibleLength += tokenLength;
+    stack.splice(0, stack.length, ...nextStack);
+  }
+
+  while (stack.length) result += `</${stack.pop()}>`;
+  return result + markerHtml;
+}
+
+function visibleTokenLength(token) {
+  if (/^<br\s*\/?\s*>$/i.test(token)) return 1;
+  if (/^<\/(?:p|pre|blockquote|li)>$/i.test(token)) return 1;
+  if (token.startsWith('<')) return 0;
+  const numericEntity = token.match(/^&#(?:x([\da-f]+)|(\d+));$/i);
+  if (numericEntity) {
+    const codePoint = Number.parseInt(numericEntity[1] || numericEntity[2], numericEntity[1] ? 16 : 10);
+    return Number.isInteger(codePoint) && codePoint <= 0x10FFFF
+      ? String.fromCodePoint(codePoint).length
+      : 1;
+  }
+  if (token.startsWith('&')) return 1;
+  return token.length;
+}
+
+function visibleHtmlLength(html) {
+  const $ = cheerio.load(html || '', {}, false);
+  $('br').replaceWith('\n');
+  $('p, pre, blockquote, li').each((_, element) => {
+    $(element).append('\n');
+  });
+  return $.root().text().length;
+}
+
+function renderPreviewRichText(html, plainText, allowBlocks = false) {
+  let rendered = TelegramRichText.renderStoredHtml(html, plainText, { allowBlocks });
+  if (!allowBlocks || rendered === escapeHtml(plainText || '')) return rendered;
+  return rendered
+    .replace(/<\/p>\s*<p>/g, '<br><br>')
+    .replace(/<\/p>\s*(?=<(?:ul|ol|blockquote|pre)>)/g, '<br><br>')
+    .replace(/<\/?p>/g, '')
+    .replace(/<\/?(?:ul|ol)>/g, '')
+    .replace(/<li>/g, '• ')
+    .replace(/<\/li>/g, '<br>')
+    .replace(/<cite>/g, '<i>')
+    .replace(/<\/cite>/g, '</i>')
+    .replace(/<mark>/g, '<b>')
+    .replace(/<\/mark>/g, '</b>')
+    .replace(/<\/?(?:sub|sup)>/g, '')
+    .replace(/<tg-time\b[^>]*>/g, '')
+    .replace(/<\/tg-time>/g, '')
+    .replace(/(?:<br>)+$/, '');
+}
 
 /**
  * Handles formatting messages for display
@@ -52,10 +133,21 @@ export class MessageFormatter {
     let message = this.formatRideMessage(ride, participation, options);
     
     // Truncate if message exceeds Telegram's limit
-    if (message.length > MessageFormatter.MAX_MESSAGE_LENGTH) {
+    if (visibleHtmlLength(message) > MessageFormatter.MAX_MESSAGE_LENGTH) {
       const truncateMarker = this.translate('formatter.truncateMarker', {}, language);
-      const maxLength = MessageFormatter.MAX_MESSAGE_LENGTH - truncateMarker.length;
-      message = message.substring(0, maxLength) + truncateMarker;
+      const identifier = `🎫 #Ride #${escapeHtml(String(ride.id))}`;
+      const footerOffset = message.lastIndexOf(identifier);
+      if (footerOffset >= 0) {
+        const footer = `<p>${identifier}</p>`;
+        const body = message.slice(0, footerOffset) + message.slice(footerOffset + identifier.length);
+        message = truncateHtml(
+          body,
+          MessageFormatter.MAX_MESSAGE_LENGTH - visibleHtmlLength(footer),
+          truncateMarker
+        ) + footer;
+      } else {
+        message = truncateHtml(message, MessageFormatter.MAX_MESSAGE_LENGTH, truncateMarker);
+      }
     }
     
     const keyboard = this.getRideKeyboard(ride, language, options.isForCreator === true);
@@ -136,11 +228,11 @@ export class MessageFormatter {
   formatRideMessage(ride, participation, options = {}) {
     const language = options.lang || config.i18n.defaultLanguage;
     // Use DateParser for consistent timezone handling
-    const formattedDateTime = DateParser.formatDateTime(ride.date, language);
-    const datetime = `${formattedDateTime.date} ${this.translate('formatter.atWord', {}, language)} ${formattedDateTime.time}`;
-    const unixTime = Math.floor(ride.date.getTime() / 1000);
-    const richDateTime = `<tg-time unix="${unixTime}">${datetime}</tg-time>`;
     const formatParagraph = lines => `<p>${lines.join('<br>')}</p>\n`;
+    // Insert user blocks only after compacting application-owned paragraphs so
+    // their paragraph/list structure is not flattened by the legacy layout pass.
+    const additionalInfoBlockToken = '\u0000RIDE_ADDITIONAL_INFO_BLOCK\u0000';
+    let additionalInfoBlock = '';
     
     // Extract all participation categories
     const joinedParticipants = participation?.joined || [];
@@ -173,19 +265,27 @@ export class MessageFormatter {
     // Group 1: Title is already handled in the template
     
     // Group 2: When and Category
-    const group2 = [`📅 ${this.translate('formatter.labels.when', {}, language)}: ${richDateTime}`];
+    const group2 = [];
+    if (ride.date) {
+      const { date, time } = DateParser.formatDateTime(ride.date, language);
+      const unixTime = Math.floor(ride.date.getTime() / 1000);
+      const datetime = `${date} ${this.translate('formatter.atWord', {}, language)} ${time}`;
+      group2.push(`📅 ${this.translate('formatter.labels.when', {}, language)}: <tg-time unix="${unixTime}">${datetime}</tg-time>`);
+    }
     if (ride.category) {
       group2.push(`🚵 ${this.translate('formatter.labels.category', {}, language)}: ${escapeHtml(getCategoryLabel(ride.category, language))}`);
     }
-    rideDetails += formatParagraph(group2);
+    if (group2.length) rideDetails += formatParagraph(group2);
     
     // Group 3: Organizer, Meeting point, Route
     const group3 = [];
     if (ride.organizer) {
-      group3.push(`👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${escapeHtml(ride.organizer)}`);
+      const organizer = TelegramRichText.renderField(ride.organizerHtml, ride.organizer);
+      group3.push(`👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}`);
     }
     if (ride.meetingPoint) {
-      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${escapeHtml(ride.meetingPoint)}`);
+      const meetingPoint = TelegramRichText.renderField(ride.meetingPointHtml, ride.meetingPoint);
+      group3.push(`📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${meetingPoint}`);
     }
     const rideRouteLinks = this.renderRouteLinks(ride, language);
     if (rideRouteLinks) {
@@ -215,45 +315,42 @@ export class MessageFormatter {
     
     // Group 5: Additional info
     if (ride.additionalInfo) {
-      rideDetails += formatParagraph([
-        `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${escapeHtml(ride.additionalInfo)}`
-      ]);
+      const additionalInfo = TelegramRichText.renderField(
+        ride.additionalInfoHtml,
+        ride.additionalInfo,
+        { allowBlocks: true }
+      );
+      if (/<(?:p|pre|blockquote|ul|ol)(?:\s|>)/.test(additionalInfo)) {
+        rideDetails += formatParagraph([
+          `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}:`
+        ]);
+        additionalInfoBlock = additionalInfo;
+        rideDetails += additionalInfoBlockToken;
+      } else {
+        rideDetails += formatParagraph([
+          `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${additionalInfo}`
+        ]);
+      }
     }
     
-    // Convert Markdown template to HTML
-    let message = this.translate('templates.ride', {}, language)
-      .replace(/\*([^*]+)\*/g, '<b>$1</b>') // Bold text
-      .replace('{title}', escapeHtml(ride.title))
-      .replace('{cancelledBadge}', ride.cancelled ? ` ${this.translate('templates.cancelled', {}, language)}` : '')
-      .replace('{rideDetails}', rideDetails)
-      .replace('{participantCount}', participantCount)
-      .replace('{participants}', participantsList)
-      .replace('{thinkingLine}', thinkingCount > 0
-        ? `<br>🤔 ${this.translate('formatter.participation.thinking', {}, language)} (${thinkingCount}): ${thinkingContent}`
-        : '')
-      .replace('{notInterestedLine}', notInterestedCount > 0
-        ? `<br>🙅 ${this.translate('formatter.participation.notInterested', {}, language)}: ${notInterestedContent}`
-        : '')
-      .replace('{joinedLabel}', this.translate('formatter.participation.joined', {}, language))
-      .replace('{thinkingLabel}', this.translate('formatter.participation.thinking', {}, language))
-      .replace('{notInterestedLabel}', this.translate('formatter.participation.notInterested', {}, language));
-    
+    if (options.preview) {
+      return compactRideParagraphs(`<h3>🚲 ${escapeHtml(ride.title)}</h3>\n${rideDetails}`)
+        .replace(additionalInfoBlockToken, () => additionalInfoBlock);
+    }
+
     // Add cancellation instructions if the ride is cancelled
     const cancelledInstructions = ride.cancelled
       ? `\n<p>${this.translate('templates.cancelledMessage', {}, language)}</p>`
       : '';
-    message = message.replace('{cancelledInstructions}', cancelledInstructions);
 
     // Add share line for ride creator in private chat
     const shareBlock = options.isForCreator
       ? `<p>${this.translate('formatter.shareLine', { id: ride.id }, language)}</p>\n`
       : '';
-    message = message.replace('{shareBlock}', shareBlock);
 
     const groupChatBlock = ride.groupId
       ? `<p>${this.translate('formatter.groupChatLine', { id: ride.id }, language)}</p>\n`
       : '';
-    message = message.replace('{groupChatBlock}', groupChatBlock);
 
     const canLinkToCalendar = !ride.cancelled
       && /^\w+$/.test(options.botUsername || '')
@@ -261,16 +358,34 @@ export class MessageFormatter {
     const calendarLine = canLinkToCalendar
       ? `<a href="https://t.me/${options.botUsername}?start=calendar_${ride.id}">${this.translate('buttons.addToCalendar', {}, language)}</a><br>`
       : '';
-    message = message.replace('{footerBlock}', `<p>${calendarLine}🎫 #Ride #{id}</p>`);
-
-    message = message.replace('{id}', ride.id);
+    const messageFields = {
+      title: escapeHtml(ride.title),
+      cancelledBadge: ride.cancelled ? ` ${this.translate('templates.cancelled', {}, language)}` : '',
+      rideDetails,
+      participantCount,
+      participants: participantsList,
+      thinkingLine: thinkingCount > 0
+        ? `<br>🤔 ${this.translate('formatter.participation.thinking', {}, language)} (${thinkingCount}): ${thinkingContent}`
+        : '',
+      notInterestedLine: notInterestedCount > 0
+        ? `<br>🙅 ${this.translate('formatter.participation.notInterested', {}, language)}: ${notInterestedContent}`
+        : '',
+      joinedLabel: this.translate('formatter.participation.joined', {}, language),
+      cancelledInstructions,
+      shareBlock,
+      groupChatBlock,
+      footerBlock: `<p>${calendarLine}🎫 #Ride #${escapeHtml(String(ride.id))}</p>`
+    };
+    let message = this.translate('templates.ride', messageFields, language);
 
     // Telegram renders adjacent Rich HTML paragraphs without the empty line that
     // separated these groups in regular messages. Keep the body in one paragraph
     // and express every visual gap explicitly with two line breaks.
-    message = message
-      .replace('</h3>\n<p>', '</h3>\n<p><br>')
-      .replace(/<\/p>\s*<p>/g, '<br><br>');
+    message = compactRideParagraphs(message);
+
+    if (additionalInfoBlock) {
+      message = message.replace(additionalInfoBlockToken, () => additionalInfoBlock);
+    }
     
     return message;
   }
@@ -282,10 +397,17 @@ export class MessageFormatter {
    * @param {string} language - Language code
    * @returns {string} - HTML-formatted preview string
    */
-  formatRidePreview(rideData, language = config.i18n.defaultLanguage) {
+  formatRidePreview(rideData, language = config.i18n.defaultLanguage, { rich = false } = {}) {
     // Header: show title or placeholder
     if (!rideData.title) {
       return this.translate('wizard.preview.placeholder', {}, language);
+    }
+    if (rich) {
+      return truncateHtml(
+        this.formatRideMessage(rideData, null, { lang: language, preview: true }),
+        MessageFormatter.MAX_MESSAGE_LENGTH,
+        this.translate('formatter.truncateMarker', {}, language)
+      );
     }
     let message = `🚲 <b>${escapeHtml(rideData.title)}</b>\n\n`;
 
@@ -303,10 +425,12 @@ export class MessageFormatter {
     // Group 3: Organizer, Meeting point, Route
     let group3 = '';
     if (rideData.organizer) {
-      group3 += `👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${escapeHtml(rideData.organizer)}\n`;
+      const organizer = renderPreviewRichText(rideData.organizerHtml, rideData.organizer);
+      group3 += `👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}\n`;
     }
     if (rideData.meetingPoint) {
-      group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${escapeHtml(rideData.meetingPoint)}\n`;
+      const meetingPoint = renderPreviewRichText(rideData.meetingPointHtml, rideData.meetingPoint);
+      group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${meetingPoint}\n`;
     }
     const previewRouteLinks = this.renderRouteLinks(rideData, language);
     if (previewRouteLinks) {
@@ -336,7 +460,12 @@ export class MessageFormatter {
 
     // Group 5: Additional info
     if (rideData.additionalInfo) {
-      message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${escapeHtml(rideData.additionalInfo)}\n`;
+      const additionalInfo = renderPreviewRichText(
+        rideData.additionalInfoHtml,
+        rideData.additionalInfo,
+        true
+      );
+      message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${additionalInfo}\n`;
     }
 
     return message;

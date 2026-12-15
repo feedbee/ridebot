@@ -24,10 +24,10 @@ export class NewRideCommandHandler extends BaseCommandHandler {
   async handle(ctx, prefillData = null) {
     // If parameters are provided, use the parameter-based approach
     if (ctx.message.text.includes('\n')) {
-      const { params, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message.text);
+      const { params, formattedParams, hasUnknownParams } = await this.parseRideParams(ctx, ctx.message);
       if (hasUnknownParams) return;
       
-      return this.handleWithParams(ctx, params);
+      return this.handleWithParams(ctx, params, formattedParams);
     }
 
     // Otherwise start the wizard
@@ -48,11 +48,14 @@ export class NewRideCommandHandler extends BaseCommandHandler {
    * @param {import('grammy').Context} ctx - Grammy context
    * @param {Object} params - Command parameters
    */
-  async handleWithParams(ctx, params) {
+  async handleWithParams(ctx, params, formattedParams = {}) {
     const creatorProfile = UserProfile.fromTelegramUser(ctx.from);
-    const { ride, error } = ctx.lang
-      ? await this.rideService.createRideFromParams(params, ctx.chat.id, creatorProfile, { language: ctx.lang })
-      : await this.rideService.createRideFromParams(params, ctx.chat.id, creatorProfile);
+    const { ride, error } = await this.rideService.createRideFromParams(
+      params,
+      ctx.chat.id,
+      creatorProfile,
+      this.buildRideParamsOptions(ctx, formattedParams)
+    );
 
     if (error) {
       await ctx.reply(error);
