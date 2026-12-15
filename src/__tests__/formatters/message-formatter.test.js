@@ -911,7 +911,7 @@ describe('MessageFormatter', () => {
       expect(announcement.startsWith(preview)).toBe(true);
     });
 
-    it('shows supported formatting without Rich Message-only container tags', () => {
+    it('renders plain field values when a regular preview is requested', () => {
       const result = messageFormatter.formatRidePreview({
         title: 'Test',
         meetingPoint: 'Main gate',
@@ -920,8 +920,8 @@ describe('MessageFormatter', () => {
         additionalInfoHtml: '<p><i>Lights</i></p><ul><li><p>Water</p></li></ul>'
       }, 'en');
 
-      expect(result).toContain('<b>Main gate</b>');
-      expect(result).toContain('<i>Lights</i><br><br>• Water');
+      expect(result).toContain('Meeting point: Main gate');
+      expect(result).toContain('Lights\nWater');
       expect(result).not.toMatch(/<\/?(?:p|ul|li)>/);
     });
 

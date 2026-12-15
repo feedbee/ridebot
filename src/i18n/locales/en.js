@@ -546,6 +546,7 @@ Click here to start a private chat: @botname
     },
     validation: {
       titleRequired: 'Title cannot be empty',
+      richTextEmpty: 'This message has no supported content. Send text or choose Skip.',
       routeInvalid: 'Invalid route URL format. Please provide a valid URL, use a dash (-) to clear the field, or click Skip.',
       distanceInvalid: 'Please enter a valid number for distance, or use a dash (-) to clear the field.',
       speedInvalid: 'Please enter a valid average moving speed (for example 25-28, 25+, -28, or ~25).',

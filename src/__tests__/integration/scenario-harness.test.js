@@ -375,6 +375,115 @@ describe('Scenario Harness Integration', () => {
     expect(harness.outbox.replies[0].richMessage.html).toContain('River <b>Gate</b>');
   });
 
+  it('preserves formatting from a Rich Message sent during an AI ride dialog', async () => {
+    const harness = await createScenarioHarness();
+    const parseRideText = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({
+        params: { title: 'AI Ride', when: 'tomorrow 11:00', meet: 'River Gate' },
+        error: null
+      });
+
+    await harness.dispatchMessage({ text: '/airide' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: ['Meet at ', { type: 'bold', text: 'River Gate' }] }
+    ] } });
+
+    expect(parseRideText).toHaveBeenCalledTimes(1);
+    expect(harness.outbox.replies.at(-1).richMessage?.html).toContain('<b>River Gate</b>');
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+
+    expect(harness.listRides()).toHaveLength(1);
+    expect(harness.listRides()[0]).toMatchObject({
+      meetingPoint: 'River Gate', meetingPointHtml: '<b>River Gate</b>'
+    });
+    expect(harness.outbox.replies.some(reply =>
+      reply.richMessage?.html.includes('<b>River Gate</b>') && reply.richMessage.html.includes('#Ride')
+    )).toBe(true);
+  });
+
+  it('keeps a Rich Message in the wizard when an AI dialog is also open', async () => {
+    const harness = await createScenarioHarness();
+    const parseRideText = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText');
+    await harness.dispatchMessage({ text: '/airide' });
+    await harness.dispatchMessage({ text: '/newride' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: 'Wizard title' }
+    ] } });
+
+    expect(harness.bot.wizard.wizardStates.get('200:100')?.data.title).toBe('Wizard title');
+    expect(parseRideText).not.toHaveBeenCalled();
+  });
+
+  it('updates a ride from a Rich AI command and keeps formatting on untouched fields', async () => {
+    const harness = await createScenarioHarness();
+    const ride = await harness.storage.createRide({
+      title: 'AI Ride', date: new Date('2025-01-11T11:00:00Z'), createdBy: 200,
+      meetingPoint: 'Old gate', meetingPointHtml: '<i>Old gate</i>',
+      additionalInfo: 'Bring lights', additionalInfoHtml: '<p><b>Bring lights</b></p>'
+    });
+    jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({ params: { meet: 'South Gate' }, error: null });
+
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: [
+        { type: 'bot_command', text: '/airide' }, ` #${ride.id} Meet at `,
+        { type: 'underline', text: 'South Gate' }
+      ] }
+    ] } });
+
+    expect(harness.outbox.replies.at(-1).richMessage?.html).toContain('<u>South Gate</u>');
+    expect(harness.outbox.replies.at(-1).richMessage?.html).toContain('<b>Bring lights</b>');
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.getRide(ride.id)).toMatchObject({
+      meetingPoint: 'South Gate', meetingPointHtml: '<u>South Gate</u>',
+      additionalInfoHtml: '<p><b>Bring lights</b></p>'
+    });
+  });
+
+  it('keeps the previous wizard value after an unsupported Rich Message without text', async () => {
+    const harness = await createScenarioHarness();
+    await harness.dispatchMessage({ text: '/newride' });
+    await harness.dispatchMessage({ text: 'Wizard Ride' });
+    await harness.dispatchCallback({ data: 'wizard:category:road' });
+    await harness.dispatchCallback({ data: 'wizard:skip' });
+    await harness.dispatchMessage({ text: 'tomorrow 11:00' });
+    for (let step = 0; step < 6; step++) {
+      await harness.dispatchCallback({ data: 'wizard:skip' });
+    }
+
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bold', text: 'Bring lights' } }
+    ] } });
+    await harness.dispatchCallback({ data: 'wizard:back' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'video', video: { file_id: 'unsupported-video' } }
+    ] } });
+
+    const state = harness.bot.wizard.wizardStates.get('200:100');
+    expect(state.step).toBe('info');
+    expect(state.data).toMatchObject({
+      additionalInfo: 'Bring lights', additionalInfoHtml: '<p><b>Bring lights</b></p>'
+    });
+
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bold', text: 'Bring lights' } },
+      { type: 'blockquote', blocks: [
+        { type: 'photo', photo: [{ file_id: 'photo_file_123' }] }
+      ] }
+    ] } });
+    await harness.dispatchCallback({ data: 'wizard:confirm' });
+
+    const [ride] = harness.listRides();
+    const announcement = harness.outbox.replies.find(reply => reply.richMessage?.html.includes('#Ride'));
+    expect(announcement?.richMessage.media).toEqual([
+      expect.objectContaining({ media: { type: 'photo', media: 'photo_file_123' } })
+    ]);
+
+    await harness.dispatchCallback({ data: `join:${ride.id}`, from: { id: 201, first_name: 'Guest' } });
+    const update = harness.outbox.edits.findLast(edit => edit.richMessage?.html.includes('#Ride'));
+    expect(update?.richMessage.media).toEqual(announcement.richMessage.media);
+  });
+
   it('creates and renders independent average and cruising speeds', async () => {
     const harness = await createScenarioHarness();
 

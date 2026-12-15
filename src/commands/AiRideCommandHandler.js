@@ -7,8 +7,33 @@ import { parseDuration } from '../utils/duration-parser.js';
 import { RouteParser } from '../utils/route-parser.js';
 import { getRideRoutes, parseRouteEntries } from '../utils/route-links.js';
 import { UserProfile } from '../models/UserProfile.js';
+import { TelegramRichText } from '../utils/telegram-rich-text.js';
+import { FORMATTED_PARAM_FIELDS } from '../utils/ride-formatted-fields.js';
+import { escapeHtml } from '../utils/html-escape.js';
+import { toOutgoingMessage } from '../telegram/RichMessage.js';
 
 const MAX_DIALOG_MESSAGES = 10;
+
+function findSourceFormatting(params, inputs) {
+  const formatted = {};
+  for (const [key, policy] of Object.entries(FORMATTED_PARAM_FIELDS)) {
+    const value = params[key];
+    if (typeof value !== 'string' || !value || value === '-') continue;
+    for (const { source, start } of [...inputs].reverse()) {
+      const offset = source.text.indexOf(value, start);
+      if (offset < 0) continue;
+      if (source.text.indexOf(value, offset + 1) >= 0) break;
+      const before = offset > start ? source.text[offset - 1] : '';
+      const after = source.text[offset + value.length] || '';
+      if ((/[\p{L}\p{N}]$/u.test(before) && /^[\p{L}\p{N}]/u.test(value))
+          || (/[\p{L}\p{N}]$/u.test(value) && /^[\p{L}\p{N}]/u.test(after))) break;
+      const candidate = source.format(policy, offset, offset + value.length);
+      if (candidate.html !== escapeHtml(value)) formatted[key] = candidate;
+      break;
+    }
+  }
+  return formatted;
+}
 
 /**
  * Handler for the /airide command.
@@ -36,7 +61,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
    * @param {import('grammy').Context} ctx
    */
   async handle(ctx) {
-    const rawText = ctx.message.text.replace(/^\/airide\s*/i, '').trim();
+    const rawText = ctx.message.text.replace(/^\/airide(?:@\w+)?\s*/i, '').trim();
     await this._startDialog(ctx, rawText);
   }
 
@@ -90,6 +115,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       rideId,
       ride,
       userMessages: [],
+      userSources: [],
       messageCount: 0,
       lastParams: null,
       previewMessageId: null,
@@ -122,7 +148,9 @@ export class AiRideCommandHandler extends BaseCommandHandler {
 
     if (state.messageCount >= MAX_DIALOG_MESSAGES) return;
 
-    await this._processMessage(ctx, stateKey, ctx.message.text);
+    const text = TelegramRichText.read(ctx.message).text;
+    if (!text.trim() || text.startsWith('/')) return;
+    await this._processMessage(ctx, stateKey, text);
   }
 
   /**
@@ -233,6 +261,8 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     if (!state) return;
 
     state.userMessages.push(text);
+    const source = TelegramRichText.read(ctx.message);
+    (state.userSources ??= []).push({ source, start: Math.max(0, source.text.lastIndexOf(text)) });
     state.messageCount++;
 
     const { params, error } = await this.aiRideService.parseRideText('', {
@@ -246,6 +276,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     state.lastParams = params;
+    state.formattedParams = findSourceFormatting(params, state.userSources);
 
     // Enrich a copy of params with route-parsed data for the preview only.
     // state.lastParams stays as pure AI output; RideService re-parses on confirm.
@@ -256,17 +287,25 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       creatorProfile,
       language: ctx.lang
     });
-    const previewText = this.messageFormatter.formatRidePreview(previewObj, ctx.lang);
+    for (const [key, { valueKey, htmlKey }] of Object.entries(FORMATTED_PARAM_FIELDS)) {
+      const pair = state.formattedParams[key];
+      if (pair && pair.text === previewObj[valueKey]) previewObj[htmlKey] = pair.html;
+      else if (params[key] === undefined && state.ride?.[htmlKey]) previewObj[htmlKey] = state.ride[htmlKey];
+    }
+    const rich = Object.values(FORMATTED_PARAM_FIELDS).some(({ htmlKey }) => previewObj[htmlKey]);
+    const previewText = rich
+      ? this.messageFormatter.formatRidePreview(previewObj, ctx.lang, { rich: true })
+      : this.messageFormatter.formatRidePreview(previewObj, ctx.lang);
     const atLimit = state.messageCount >= MAX_DIALOG_MESSAGES;
     const fullText = atLimit
-      ? `${previewText}\n\n${this.translate(ctx, 'commands.airide.dialogLimitReached')}`
+      ? `${previewText}${rich ? '<p>' : '\n\n'}${this.translate(ctx, 'commands.airide.dialogLimitReached')}${rich ? '</p>' : ''}`
       : previewText;
 
     const keyboard = new InlineKeyboard()
       .text(this.translate(ctx, 'buttons.cancel'),             `airide:cancel:${stateKey}`)
       .text(this.translate(ctx, 'commands.airide.confirmButton'), `airide:confirm:${stateKey}`);
 
-    await this._updateOrSendPreview(ctx, state, fullText, keyboard);
+    await this._updateOrSendPreview(ctx, state, rich ? toOutgoingMessage(fullText) : fullText, keyboard);
   }
 
   /**
@@ -274,10 +313,13 @@ export class AiRideCommandHandler extends BaseCommandHandler {
    * Mirrors the pattern used by RideWizard.updatePreviewMessage().
    */
   async _updateOrSendPreview(ctx, state, text, keyboard) {
-    const opts = { parse_mode: 'HTML', reply_markup: keyboard };
+    const opts = { reply_markup: keyboard };
+    const rich = typeof text !== 'string';
+    if (!rich) opts.parse_mode = 'HTML';
+    const send = () => rich ? ctx.replyWithRichMessage(text, opts) : ctx.reply(text, opts);
 
     if (!state.previewMessageId) {
-      const msg = await ctx.reply(text, opts);
+      const msg = await send();
       state.previewMessageId = msg.message_id;
       state.botMessageIds.push(msg.message_id);
       return;
@@ -291,7 +333,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
         return;
       }
       // On any other edit error, re-send and update the tracked ID
-      const msg = await ctx.reply(text, opts);
+      const msg = await send();
       // Replace old ID with new one in botMessageIds
       const idx = state.botMessageIds.indexOf(state.previewMessageId);
       if (idx !== -1) state.botMessageIds[idx] = msg.message_id;
@@ -439,9 +481,8 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     // additionalInfo: only free-form notes
-    if (params.info) {
-      preview.additionalInfo = params.info;
-    }
+    preview.additionalInfo = params.info === '-' ? null : (params.info ?? existingRide?.additionalInfo ?? null);
+    if (params.meet === '-') preview.meetingPoint = null;
 
     return preview;
   }
@@ -468,6 +509,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
 
   async _executeRideOperation(ctx, stateKey, state) {
     const options = { language: ctx.lang };
+    if (Object.keys(state.formattedParams || {}).length) options.formattedParams = state.formattedParams;
     const creatorProfile = UserProfile.fromTelegramUser(ctx.from);
     let result;
 

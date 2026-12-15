@@ -1,3 +1,4 @@
+import { toOutgoingMessage } from '../telegram/RichMessage.js';
 import { RideParamsHelper } from '../utils/RideParamsHelper.js';
 import { config } from '../config.js';
 import { t } from '../i18n/index.js';
@@ -64,9 +65,9 @@ export class RideMessagesService {
    */
   buildRideRichMessage(html, category) {
     const teaserFilename = RIDE_TEASER_BY_CATEGORY[category] || DEFAULT_RIDE_TEASER;
-    return {
-      html: `<img src="${RIDE_TEASER_BASE_URL}/${teaserFilename}"/>\n${html}`
-    };
+    return toOutgoingMessage(
+      `<img src="${RIDE_TEASER_BASE_URL}/${teaserFilename}"/>\n${html}`
+    );
   }
 
   /**

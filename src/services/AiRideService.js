@@ -67,6 +67,8 @@ Use these exact field names (all optional except title and when):
   settings: optional object
   settings.notifyParticipation: boolean
 
+When extracting organizer, meet, or info, prefer the user's exact wording and line breaks for the value. Leave out surrounding instructions and field labels.
+
 Speed classification rules:
 - Explicit average wording ("average speed", "average moving speed", "avg speed", "средняя скорость", "средняя скорость движения") maps to speed.
 - Otherwise unqualified riding speed, pace, cruising speed, riding/holding wording (including "скорость", "темп группы", "едем", "держим") maps to cruisingSpeed.

@@ -1,3 +1,4 @@
+import { FORMATTED_PARAM_FIELDS, applyFormattedParamFields, clearStaleFormattedFields } from '../utils/ride-formatted-fields.js';
 import { RouteParser } from '../utils/route-parser.js';
 import { FieldProcessor } from '../utils/FieldProcessor.js';
 import { config } from '../config.js';
@@ -16,33 +17,6 @@ const SELF_ORGANIZER_REFERENCES = new Set([
   'сам',
   'сама'
 ]);
-
-const FORMATTED_PARAM_FIELDS = Object.freeze({
-  organizer: { valueKey: 'organizer', htmlKey: 'organizerHtml' },
-  meet: { valueKey: 'meetingPoint', htmlKey: 'meetingPointHtml' },
-  info: { valueKey: 'additionalInfo', htmlKey: 'additionalInfoHtml' }
-});
-
-function applyFormattedParamFields(target, params, formattedParams = {}, clearMissing = false) {
-  for (const [paramKey, { htmlKey }] of Object.entries(FORMATTED_PARAM_FIELDS)) {
-    if (params[paramKey] === undefined) continue;
-    const formattedValue = formattedParams[paramKey];
-    const html = formattedValue?.html;
-    if (formattedValue?.text === params[paramKey] && typeof html === 'string' && html.length > 0) {
-      target[htmlKey] = html;
-    } else if (clearMissing) {
-      target[htmlKey] = null;
-    }
-  }
-}
-
-function clearStaleFormattedFields(updates) {
-  for (const { valueKey, htmlKey } of Object.values(FORMATTED_PARAM_FIELDS)) {
-    if (Object.hasOwn(updates, valueKey) && !Object.hasOwn(updates, htmlKey)) {
-      updates[htmlKey] = null;
-    }
-  }
-}
 
 /**
  * Service class for managing rides and their messages

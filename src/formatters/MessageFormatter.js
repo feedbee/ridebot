@@ -13,19 +13,36 @@ function compactRideParagraphs(html) {
   return html.replace('</h3>\n<p>', '</h3>\n<p><br>').replace(/<\/p>\s*<p>/g, '<br><br>');
 }
 
+function* truncationTokens(html) {
+  const tokens = html.match(/<(table|figure|tg-math-block|tg-math)>[\s\S]*?<\/\1>|<[^>]+>|&(?:#\d+|#x[\da-f]+|\w+);|[^<&]|[<&]/giu) || [];
+  let details = [];
+  let depth = 0;
+  for (const token of tokens) {
+    if (/^<details(?: open)?>$/.test(token)) depth++;
+    if (!depth) {
+      yield token;
+      continue;
+    }
+    details.push(token);
+    if (token === '</details>' && --depth === 0) {
+      yield details.join('');
+      details = [];
+    }
+  }
+}
+
 function truncateHtml(html, maxLength, marker) {
   if (visibleHtmlLength(html) <= maxLength) return html;
-  const tokens = html.match(/<[^>]+>|&(?:#\d+|#x[\da-f]+|\w+);|[^<&]|[<&]/giu) || [];
   const stack = [];
   let result = '';
   let visibleLength = 0;
   const markerHtml = `<p>${escapeHtml(marker.trim())}</p>`;
   const markerLength = visibleHtmlLength(markerHtml);
 
-  for (const token of tokens) {
-    const closing = token.match(/^<\/([a-z-]+)>$/i);
-    const opening = token.match(/^<([a-z-]+)(?:\s[^>]*)?>$/i);
-    const selfClosing = /^<(?:br|hr)\s*\/?\s*>$/i.test(token);
+  for (const token of truncationTokens(html)) {
+    const closing = token.match(/^<\/([a-z][a-z0-9-]*)>$/i);
+    const opening = token.match(/^<([a-z][a-z0-9-]*)(?:\s[^>]*)?>$/i);
+    const selfClosing = /^<(?:br|hr|img)(?:\s[^>]*)?\s*\/?\s*>$/i.test(token);
     const nextStack = [...stack];
     if (closing) {
       if (nextStack.at(-1) === closing[1].toLowerCase()) nextStack.pop();
@@ -45,6 +62,7 @@ function truncateHtml(html, maxLength, marker) {
 }
 
 function visibleTokenLength(token) {
+  if (/^<(?:table|figure|tg-math-block|tg-math|details(?: open)?)>/.test(token)) return visibleHtmlLength(token);
   if (/^<br\s*\/?\s*>$/i.test(token)) return 1;
   if (/^<\/(?:p|pre|blockquote|li)>$/i.test(token)) return 1;
   if (token.startsWith('<')) return 0;
@@ -68,25 +86,6 @@ function visibleHtmlLength(html) {
   return $.root().text().length;
 }
 
-function renderPreviewRichText(html, plainText, allowBlocks = false) {
-  let rendered = TelegramRichText.renderStoredHtml(html, plainText, { allowBlocks });
-  if (!allowBlocks || rendered === escapeHtml(plainText || '')) return rendered;
-  return rendered
-    .replace(/<\/p>\s*<p>/g, '<br><br>')
-    .replace(/<\/p>\s*(?=<(?:ul|ol|blockquote|pre)>)/g, '<br><br>')
-    .replace(/<\/?p>/g, '')
-    .replace(/<\/?(?:ul|ol)>/g, '')
-    .replace(/<li>/g, '• ')
-    .replace(/<\/li>/g, '<br>')
-    .replace(/<cite>/g, '<i>')
-    .replace(/<\/cite>/g, '</i>')
-    .replace(/<mark>/g, '<b>')
-    .replace(/<\/mark>/g, '</b>')
-    .replace(/<\/?(?:sub|sup)>/g, '')
-    .replace(/<tg-time\b[^>]*>/g, '')
-    .replace(/<\/tg-time>/g, '')
-    .replace(/(?:<br>)+$/, '');
-}
 
 /**
  * Handles formatting messages for display
@@ -320,7 +319,7 @@ export class MessageFormatter {
         ride.additionalInfo,
         { allowBlocks: true }
       );
-      if (/<(?:p|pre|blockquote|ul|ol)(?:\s|>)/.test(additionalInfo)) {
+      if (/<(?:p|pre|blockquote|ul|ol|table|figure|tg-math-block|h[1-6]|aside|footer|hr|details)(?:\s|>)/.test(additionalInfo)) {
         rideDetails += formatParagraph([
           `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}:`
         ]);
@@ -425,11 +424,11 @@ export class MessageFormatter {
     // Group 3: Organizer, Meeting point, Route
     let group3 = '';
     if (rideData.organizer) {
-      const organizer = renderPreviewRichText(rideData.organizerHtml, rideData.organizer);
+      const organizer = escapeHtml(rideData.organizer);
       group3 += `👤 ${this.translate('formatter.labels.organizer', {}, language)}: ${organizer}\n`;
     }
     if (rideData.meetingPoint) {
-      const meetingPoint = renderPreviewRichText(rideData.meetingPointHtml, rideData.meetingPoint);
+      const meetingPoint = escapeHtml(rideData.meetingPoint);
       group3 += `📍 ${this.translate('formatter.labels.meetingPoint', {}, language)}: ${meetingPoint}\n`;
     }
     const previewRouteLinks = this.renderRouteLinks(rideData, language);
@@ -460,11 +459,7 @@ export class MessageFormatter {
 
     // Group 5: Additional info
     if (rideData.additionalInfo) {
-      const additionalInfo = renderPreviewRichText(
-        rideData.additionalInfoHtml,
-        rideData.additionalInfo,
-        true
-      );
+      const additionalInfo = escapeHtml(rideData.additionalInfo);
       message += `\nℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}: ${additionalInfo}\n`;
     }
 

@@ -38,7 +38,7 @@ import { CalendarEventService } from '../services/CalendarEventService.js';
 import { CalendarCommandHandler } from '../commands/CalendarCommandHandler.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
 
-const RICH_MESSAGE_COMMANDS = new Set(['newride', 'updateride', 'dupride']);
+const RICH_MESSAGE_COMMANDS = new Set(['newride', 'updateride', 'dupride', 'airide']);
 
 /**
  * Core Bot class that coordinates all components
@@ -220,18 +220,15 @@ export class Bot {
         return;
       }
 
-      await this.wizard.handleWizardInput(ctx);
-      await this.aiRideHandler.handleTextInput(ctx);
+      await this.handleRideDialogInput(ctx);
     });
 
     this.bot.on('message:rich_message', async (ctx) => {
-      const normalized = TelegramRichText.toTextMessage(ctx.message);
+      const normalized = TelegramRichText.read(ctx.message);
       const commandMatch = normalized.text.match(/^\/(\w+)(?:@(\w+))?(?=\s|$)/);
       const commandName = commandMatch?.[1]?.toLowerCase();
       const target = commandMatch?.[2]?.toLowerCase();
-      const isBotCommand = normalized.entities.some(entity =>
-        entity.type === 'bot_command' && entity.offset === 0 && entity.length === commandMatch?.[0].length
-      );
+      const isBotCommand = commandMatch && normalized.command === commandMatch[0];
 
       if (isBotCommand && (!target || target === ctx.me?.username?.toLowerCase())
           && ctx.chat?.type === 'private' && RICH_MESSAGE_COMMANDS.has(commandName)) {
@@ -240,7 +237,7 @@ export class Bot {
         if (command) {
           const normalizedCtx = Object.create(ctx);
           Object.defineProperty(normalizedCtx, 'message', {
-            value: { ...ctx.message, text: normalized.text, entities: normalized.entities },
+            value: { ...ctx.message, text: normalized.text },
             enumerable: true
           });
           await command.handler(normalizedCtx);
@@ -248,8 +245,14 @@ export class Bot {
         }
       }
 
-      await this.wizard.handleWizardInput(ctx);
+      await this.handleRideDialogInput(ctx);
     });
+  }
+
+  async handleRideDialogInput(ctx) {
+    const wizardActive = this.wizard.hasActiveSession(ctx);
+    await this.wizard.handleWizardInput(ctx);
+    if (!wizardActive) await this.aiRideHandler.handleTextInput(ctx);
   }
 
   translateCallbackError(ctx) {

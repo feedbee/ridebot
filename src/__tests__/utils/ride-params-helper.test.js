@@ -6,6 +6,15 @@ import { RideParamsHelper } from '../../utils/RideParamsHelper.js';
 
 describe('RideParamsHelper', () => {
   describe('parseFormattedRideParams', () => {
+    it('uses the same inline formula and nested style rules as wizard input', () => {
+      const { formattedParams } = RideParamsHelper.parseFormattedRideParams({ rich_message: { blocks: [
+        { type: 'paragraph', text: '/dupride #abc' },
+        { type: 'paragraph', text: ['info: ', { type: 'mathematical_expression', expression: 'a<b' }] },
+        { type: 'paragraph', text: ['meet: ', { type: 'bold', text: { type: 'italic', text: '🚲 Gate' } }] }
+      ] } });
+      expect(formattedParams.info.html).toBe('<tg-math>a&lt;b</tg-math>');
+      expect(formattedParams.meet.html).toBe('<b><i>🚲 Gate</i></b>');
+    });
     it('preserves formatting only inside supported parameter values', () => {
       const text = '/newride\ntitle: Plain title\nmeet: Main gate\ninfo: Bring lights';
       const meetOffset = text.indexOf('Main gate');

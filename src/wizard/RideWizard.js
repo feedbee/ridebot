@@ -1,3 +1,4 @@
+import { toOutgoingMessage } from '../telegram/RichMessage.js';
 import { InlineKeyboard } from 'grammy';
 import { config } from '../config.js';
 import { DEFAULT_CATEGORY, VALID_CATEGORIES, getCategoryLabel } from '../utils/category-utils.js';
@@ -8,11 +9,7 @@ import { t } from '../i18n/index.js';
 import { UserProfile } from '../models/UserProfile.js';
 import { TelegramRichText } from '../utils/telegram-rich-text.js';
 
-const FORMATTED_FIELD_HTML_KEYS = Object.freeze({
-  organizer: 'organizerHtml',
-  meetingPoint: 'meetingPointHtml',
-  additionalInfo: 'additionalInfoHtml'
-});
+import { formattedField } from '../utils/ride-formatted-fields.js';
 
 export class RideWizard {
   /**
@@ -284,17 +281,19 @@ export class RideWizard {
     }
   }
 
+  hasActiveSession(ctx) {
+    return this.wizardStates.has(this.getWizardStateKey(ctx.from?.id, ctx.chat?.id));
+  }
+
   async handleWizardInput(ctx) {
     const stateKey = this.getWizardStateKey(ctx.from.id, ctx.chat.id);
     const state = this.wizardStates.get(stateKey);
     if (!state) return;
 
-    const normalizedInput = TelegramRichText.fromMessage(ctx.message, {
-      allowBlocks: false
-    });
+    const source = TelegramRichText.read(ctx.message);
 
     // Skip if it's a command
-    if (normalizedInput.text.startsWith('/')) return;
+    if (source.text.startsWith('/')) return;
     
     // Wizards are only allowed in private chats
     if (ctx.chat.type !== 'private') {
@@ -315,10 +314,13 @@ export class RideWizard {
         return;
       }
 
-      const richInput = TelegramRichText.fromMessage(ctx.message, {
-        allowBlocks: fieldConfig.dataKey === 'additionalInfo'
-      });
+      const richInput = source.format(formattedField(fieldConfig.dataKey));
       const inputText = richInput.text;
+      if (ctx.message.rich_message && !inputText.trim()) {
+        const reply = await ctx.reply(this.translate(ctx, 'wizard.validation.richTextEmpty'));
+        if (reply?.message_id) state.errorMessageIds.push(reply.message_id);
+        return;
+      }
 
       // If the step has no text validator (e.g. button-only BOOLEAN steps),
       // silently delete the user's message and leave the prompt unchanged.
@@ -402,7 +404,7 @@ export class RideWizard {
     } else {
       // Single key - always use undefined for consistency
       state.data[fieldConfig.dataKey] = undefined;
-      const htmlKey = FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey];
+      const htmlKey = formattedField(fieldConfig.dataKey)?.htmlKey;
       if (htmlKey) state.data[htmlKey] = null;
     }
   }
@@ -415,7 +417,7 @@ export class RideWizard {
    * @param {Object} message - Original Telegram message
    */
   setFormattedFieldValue(state, fieldConfig, richInput, message) {
-    const htmlKey = FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey];
+    const htmlKey = formattedField(fieldConfig.dataKey)?.htmlKey;
     if (!htmlKey) return;
 
     const hasRichStructure = Boolean(message?.rich_message)
@@ -482,7 +484,7 @@ export class RideWizard {
     const previewText = hasAnyData
       ? this.messageFormatter.formatRidePreview(rideObj, language, { rich: true })
       : this.translate(ctx, 'wizard.preview.placeholder');
-    const preview = { html: previewText };
+    const preview = toOutgoingMessage(previewText);
 
     if (!state.previewMessageId) {
       try {
@@ -544,13 +546,14 @@ export class RideWizard {
       const currentValue = this.getCurrentValueDisplay(state, fieldConfig, ctx);
       if (currentValue) {
         const label = this.translate(ctx, 'wizard.messages.currentValue');
-        const html = state.data[FORMATTED_FIELD_HTML_KEYS[fieldConfig.dataKey]];
+        const policy = formattedField(fieldConfig.dataKey);
+        const html = policy && state.data[policy.htmlKey];
         if (html) {
-          const value = TelegramRichText.renderField(html, state.data[fieldConfig.dataKey], {
-            allowBlocks: fieldConfig.dataKey === 'additionalInfo'
-          });
+          const value = TelegramRichText.renderField(html, state.data[fieldConfig.dataKey], policy);
           const prompt = message.replace(/\n/g, '<br>');
-          message = { html: `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}` };
+          message = toOutgoingMessage(
+            `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}`
+          );
         } else {
           message += `\n\n${label}: ${currentValue}`;
         }
