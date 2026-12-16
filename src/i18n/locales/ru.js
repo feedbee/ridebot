@@ -48,29 +48,32 @@ export const ru = {
 <p>Создать поездку можно так:<br>1. Через мастер (рекомендуется):<br>Просто отправьте команду /newride без параметров, чтобы запустить интерактивный мастер, который проведет вас по шагам. <i>(Примечание: режим мастера доступен только в личных чатах с ботом)</i></p>
 <br>
 
-<p>2. Через команду с параметрами:<br>Используйте /newride и передайте параметры (по одному на строку):</p>
+<p>2. Через команду с параметрами:<br>Отправьте /newride с параметрами, обычно по одному на строку. Название и дата обязательны.</p>
 <pre>
 /newride
-title: Ride title
-when: Date and time (e.g., "tomorrow at 6pm", "this saturday 10am", "21 Jul 14:30")
+title: Название поездки
+when: Дата и время, например "tomorrow at 6pm" или "21 Jul 14:30"
 category: One of: "Regular/Mixed Ride" (default), "Road Ride", "Gravel Ride", "Mountain/Enduro/Downhill Ride", "MTB-XC Ride", "E-Bike Ride", "Virtual/Indoor Ride" (optional)
+organizer: Имя организатора (необязательно)
 meet: Место встречи (повторите для нескольких точек старта, до пяти; необязательно)
 route: Ссылка на маршрут или "Label | URL" (повторяйте параметр для нескольких маршрутов) (optional)
-dist: Distance in km (optional)
-duration: Duration in minutes or human-readable format (e.g., "2h 30m", "90m", "1.5h") (optional)
+dist: Расстояние в км (необязательно)
+duration: Длительность в минутах или в формате "2h 30m", "90m", "1.5h" (необязательно)
 speed: Средняя скорость движения в км/ч: диапазон (25-28), минимум (25+ или 25-), максимум (-28), среднее (25 или ~25) (необязательно)
 cruisingSpeed: Крейсерская скорость в км/ч на ровных быстрых участках (те же форматы; необязательно)
 chat: Ссылка на Telegram-чат для координации или инвайт (необязательно)
-info: Additional information (optional)
+info: Дополнительная информация (необязательно)
 settings.notifyParticipation: yes/no — уведомлять создателя об изменениях участия (optional)
 settings.requireParticipationApproval: yes/no — запись только после одобрения создателем (optional)
 settings.allowReposts: yes/no — разрешить другим пользователям репост через /shareride (optional)
 settings.participantLimit: 0-1000 — максимум участвующих; 0 означает без ограничений (optional)
 </pre>
-<p>Для многострочного значения напишите <code>&lt;&lt;</code> после имени параметра и двоеточия. Закройте блок строкой <code>&gt;&gt;</code>. Это работает для <code>title</code>, <code>organizer</code>, <code>meet</code>, <code>info</code>, <code>route</code>, <code>speed</code> и <code>cruisingSpeed</code>. В блоках маршрутов и скоростей пишите по одному элементу на строку. Для нескольких точек старта повторяйте <code>meet</code>. Такой же синтаксис работает в /updateride и /dupride.</p>
+<h4>Многострочные параметры</h4>
+<p>Отправьте команду и параметры одним сообщением. Начните многострочное значение строкой <code>параметр: &lt;&lt;</code> и закройте его отдельной строкой <code>&gt;&gt;</code>. Блоки поддерживаются для <code>title</code>, <code>organizer</code>, <code>meet</code>, <code>info</code>, <code>route</code>, <code>speed</code> и <code>cruisingSpeed</code>. Синтаксис работает в /newride, /updateride и /dupride.</p>
+<p>В блоках <code>route</code>, <code>speed</code> и <code>cruisingSpeed</code> каждая непустая строка добавляет элемент списка. Блоки можно сочетать с повторными параметрами. Порядок ввода сохраняется. Каждый повтор <code>meet:</code> добавляет точку старта, описание которой может занимать несколько строк. Для диапазонов скорости используйте дефис, например <code>24-26</code>.</p>
 <pre>
 /newride
-title: Sunday ride
+title: Воскресная поездка
 when: tomorrow 10:00
 meet: &lt;&lt;
 Вход в парк
@@ -80,6 +83,11 @@ info: &lt;&lt;
 Возьмите фонари.
 
 Возвращаемся через лес.
+&gt;&gt;
+speed: 20-22
+speed: &lt;&lt;
+24-26
+27-29
 &gt;&gt;
 </pre>
 <p>Для групп по скорости повторите speed: или cruisingSpeed: до пяти раз. В мастере вводите по одной скорости на строку. Порядок задаёт группы A–E. После вступления, выбора «Думаю» или подачи заявки выберите группу вторым рядом кнопок.</p>
@@ -118,7 +126,7 @@ settings.participantLimit: 10
 /airide Гравийная поездка в воскресенье в 9 утра, 80 км, старт у Центрального вокзала
 </pre>
 
-<p>Каждое следующее сообщение обновляет превью. Подтвердите или отмените в любой момент кнопками.</p>
+<p>Уточняйте детали следующими сообщениями. Когда предпросмотр готов, подтвердите его или отмените диалог кнопкой.</p>
 <br>
 
 <p>4. Из события Strava (только в личном чате с ботом):<br>Отправьте /fromstrava со ссылкой на событие клуба Strava. Бот получит данные события из Strava и создаст поездку автоматически. Если вы уже создавали поездку из того же события, она будет обновлена.</p>
@@ -152,23 +160,25 @@ S2: Парк
 <pre>
 /updateride
 id: abc123
-title: New title (optional)
-when: New date/time (optional)
+title: Новое название (необязательно)
+when: Новая дата и время (необязательно)
+category: Новая категория (необязательно)
+organizer: Имя организатора (необязательно)
 meet: Новое место встречи (повторите для замены списка точек старта; необязательно)
 route: Новая ссылка на маршрут или "Label | URL" (повторяйте, чтобы заменить весь список маршрутов) (optional)
-dist: New distance (optional)
+dist: Новое расстояние в км (необязательно)
 duration: Длительность (например, "2h 30m", "90m", "1.5h") (optional)
 speed: Новая средняя скорость движения (необязательно)
 cruisingSpeed: Новая крейсерская скорость (необязательно)
 chat: Новая ссылка на Telegram-чат или инвайт (необязательно; - для очистки)
-info: Additional information (optional)
+info: Дополнительная информация (необязательно)
 settings.notifyParticipation: yes/no (optional)
 settings.requireParticipationApproval: yes/no — запись только после одобрения создателем (optional)
 settings.allowReposts: yes/no (optional)
 settings.participantLimit: 0-1000 (optional; 0 означает без ограничений)
 </pre>
 
-<p>Если передан хотя бы один параметр <code>route:</code>, он заменяет весь список маршрутов. Используйте <code>route: -</code>, чтобы очистить все маршруты.<br>Переданные настройки поездки будут объединены с текущими настройками этой поездки.</p>
+<p>Пропущенные параметры сохраняют текущие значения. Если передать <code>route:</code>, <code>speed:</code> или <code>cruisingSpeed:</code>, весь соответствующий список заменится. Чтобы очистить поле, передайте один дефис в <code>organizer</code>, <code>meet</code>, <code>route</code>, <code>dist</code>, <code>duration</code>, <code>speed</code>, <code>cruisingSpeed</code>, <code>chat</code> или <code>info</code>. Команда <code>category: -</code> сбрасывает категорию на смешанную. Переданные настройки поездки объединяются с текущими.</p>
 
 <p>Повторные строки <code>meet:</code> при обновлении и дублировании заменяют весь список точек старта. Если параметр не указан, места сохраняются или копируются. При обновлении <code>meet: -</code> очищает все точки. Выбор участников сохраняется по позиции S1–S5; удаление позиции очищает её выбор, а при сокращении списка до одной точки очищаются все выборы.</p>
 
@@ -206,17 +216,18 @@ id: abc123
 <pre>
 /dupride
 id: abc123
-title: New title (optional)
-when: New date/time (optional)
-category: One of: "Regular/Mixed Ride" (default), "Road Ride", "Gravel Ride", "Mountain/Enduro/Downhill Ride", "MTB-XC Ride", "E-Bike Ride", "Virtual/Indoor Ride" (optional)
+title: Новое название (необязательно)
+when: Новая дата и время (необязательно)
+category: Новая категория (необязательно; по умолчанию копируется исходная)
+organizer: Имя организатора (необязательно)
 meet: Новое место встречи (повторите для замены списка точек старта; необязательно)
 route: Новая ссылка на маршрут или "Label | URL" (повторяйте, чтобы заменить скопированный список маршрутов) (optional)
-dist: New distance (optional)
+dist: Новое расстояние в км (необязательно)
 duration: Длительность (например, "2h 30m", "90m", "1.5h") (optional)
 speed: Новая средняя скорость движения (необязательно)
 cruisingSpeed: Новая крейсерская скорость (необязательно)
 chat: Новая ссылка на Telegram-чат или инвайт (необязательно; - для очистки)
-info: Additional information (optional)
+info: Дополнительная информация (необязательно)
 settings.notifyParticipation: yes/no (optional)
 settings.requireParticipationApproval: yes/no — запись только после одобрения создателем (optional)
 settings.allowReposts: yes/no (optional)

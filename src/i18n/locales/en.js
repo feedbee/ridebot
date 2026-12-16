@@ -49,12 +49,13 @@ export const en = {
 <p>Create a new ride:<br>1. Using the wizard (recommended):<br>Simply send /newride command without any parameters to start an interactive wizard that will guide you through each step. <i>(Note: Wizard mode is only available in private chats with the bot)</i></p>
 <br>
 
-<p>2. Using command with parameters:<br>Use /newride command followed by parameters (one per line):</p>
+<p>2. Using command with parameters:<br>Send /newride with parameters, usually one per line. The title and date are required.</p>
 <pre>
 /newride
 title: Ride title
 when: Date and time (e.g., "tomorrow at 6pm", "this saturday 10am", "21 Jul 14:30")
 category: One of: "Regular/Mixed Ride" (default), "Road Ride", "Gravel Ride", "Mountain/Enduro/Downhill Ride", "MTB-XC Ride", "E-Bike Ride", "Virtual/Indoor Ride" (optional)
+organizer: Organizer name (optional)
 meet: Meeting point (repeat for up to five starting points; optional)
 route: Route link or "Label | URL" (repeat to add multiple routes) (optional)
 dist: Distance in km (optional)
@@ -68,7 +69,9 @@ settings.requireParticipationApproval: yes/no — creator approval required to j
 settings.allowReposts: yes/no — allow other users to repost this ride with /shareride (optional)
 settings.participantLimit: 0-1000 — maximum joined participants; 0 means unlimited (optional)
 </pre>
-<p>For a multiline value, put <code>&lt;&lt;</code> after the parameter and colon and close it with <code>&gt;&gt;</code> on its own line. This works with <code>title</code>, <code>organizer</code>, <code>meet</code>, <code>info</code>, <code>route</code>, <code>speed</code> and <code>cruisingSpeed</code>. Inside a route or speed block, enter one item per line. Repeat <code>meet</code> for several starting points. The same syntax works with /updateride and /dupride.</p>
+<h4>Multiline parameters</h4>
+<p>Send the command and its parameters in one message. Open a multiline value with <code>parameter: &lt;&lt;</code> and close it with <code>&gt;&gt;</code> on its own line. Supported parameters are <code>title</code>, <code>organizer</code>, <code>meet</code>, <code>info</code>, <code>route</code>, <code>speed</code> and <code>cruisingSpeed</code>. This syntax works with /newride, /updateride and /dupride.</p>
+<p>For <code>route</code>, <code>speed</code> and <code>cruisingSpeed</code>, each non-empty line in a block adds one item. You can mix blocks with repeated parameters; items stay in input order. Each repeated <code>meet:</code> adds a starting point, whose description can span several lines. Use a hyphen in speed ranges, for example <code>24-26</code>.</p>
 <pre>
 /newride
 title: Sunday ride
@@ -81,6 +84,11 @@ info: &lt;&lt;
 Bring lights.
 
 We return through the forest.
+&gt;&gt;
+speed: 20-22
+speed: &lt;&lt;
+24-26
+27-29
 &gt;&gt;
 </pre>
 
@@ -118,7 +126,7 @@ settings.participantLimit: 10
 /airide Gravel ride this Sunday 9am, 80km, starting at Central Station
 </pre>
 
-<p>Each follow-up message updates the preview. Confirm or cancel anytime using the buttons.</p>
+<p>Use follow-up messages to refine the preview. Confirm when it is ready, or cancel using the buttons.</p>
 <br>
 
 <p>4. From a Strava group event (private chat only):<br>Send /fromstrava with a Strava club event URL. The bot fetches the event details from Strava and creates a ride automatically. If you already created a ride from the same event, it will be updated instead.</p>
@@ -154,6 +162,8 @@ North gate</pre>
 id: abc123
 title: New title (optional)
 when: New date/time (optional)
+category: New category (optional)
+organizer: Organizer name (optional)
 meet: New meeting point (repeat to replace the starting-point list; optional)
 route: New route link or "Label | URL" (repeat to replace the full route list) (optional)
 dist: New distance (optional)
@@ -168,7 +178,7 @@ settings.allowReposts: yes/no (optional)
 settings.participantLimit: 0-1000 (optional; 0 means unlimited)
 </pre>
 
-<p>If you provide at least one <code>route:</code> line, it replaces the full route list. Use <code>route: -</code> to clear all routes.<br>Ride settings passed here are merged into the existing ride settings.</p>
+<p>Omitted parameters keep their current values. Supplying <code>route:</code>, <code>speed:</code> or <code>cruisingSpeed:</code> replaces that entire list. To clear a field, enter a single hyphen as its value for <code>organizer</code>, <code>meet</code>, <code>route</code>, <code>dist</code>, <code>duration</code>, <code>speed</code>, <code>cruisingSpeed</code>, <code>chat</code> or <code>info</code>. Use <code>category: -</code> to reset the category to Regular/Mixed. Ride settings passed here are merged into existing settings.</p>
 
 <p>Repeated <code>meet:</code> lines replace the entire starting-point list in updates and duplicates. Omitted meeting points are kept or copied. Use <code>meet: -</code> when updating to clear all points. Participant choices stay at their S1–S5 positions; removing a position clears its choice, and reducing the list to one point clears all choices.</p>
 
@@ -208,7 +218,8 @@ id: abc123
 id: abc123
 title: New title (optional)
 when: New date/time (optional)
-category: One of: "Regular/Mixed Ride" (default), "Road Ride", "Gravel Ride", "Mountain/Enduro/Downhill Ride", "MTB-XC Ride", "E-Bike Ride", "Virtual/Indoor Ride" (optional)
+category: New category (optional; copies the original category by default)
+organizer: Organizer name (optional)
 meet: New meeting point (repeat to replace the starting-point list; optional)
 route: New route link or "Label | URL" (repeat to replace the copied route list) (optional)
 dist: New distance (optional)
