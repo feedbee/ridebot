@@ -2,6 +2,23 @@
 
 This changelog is written for product-facing release notes. Release dates are based on Git tag creation dates.
 
+## v2.12.0 - 2026-12-16
+
+- **Preserved Telegram formatting throughout ride creation and editing.**
+  Meeting points, organizer names, and additional information now retain supported Telegram formatting, links, mentions, custom emoji, and native date/time elements. Additional information also supports rich blocks such as lists, quotations, code, headings, tables, maps, formulas, and photos. Formatting works across wizard input, parameter commands, and AI Write, and survives saving, duplication, publication, and synchronized updates. Existing plain-text rides remain supported.
+
+- **Added multiline command parameters.**
+  Creators can put multiline field content between `<<` and `>>` markers instead of squeezing it onto one line. Rich blocks in additional information can be supplied between separate `info: <<` and `>>` paragraphs. English and Russian bot help now explain formatting and multiline input with examples.
+
+- **Made ride previews more consistent with published announcements.**
+  Previews preserve rich content and use shared rendering with announcements. Wizard category and ride-setting defaults are applied before refreshing the preview, including skipped category steps. Section spacing and wizard layout were refined, with coverage for rich-content size limits and multiple starting points.
+
+- **Improved date handling in rich input and AI flows.**
+  Telegram date/time input retains its intended ride date, while dates appearing inside rich notes no longer get mistaken for the ride's start time by AI Write.
+
+- **Fixed multi-platform Docker dependency installation.**
+  Docker builds install temporary native compilation tools so production dependencies can be installed on both AMD64 and ARM64, then remove the tools from the resulting image.
+
 ## v2.11.2 - 2026-12-14
 
 - **Added Google Gemini support for AI ride creation and editing.**
