@@ -145,6 +145,15 @@ function render(node, allowBlocks, start, end, keepParagraph = false) {
   return node.tags[0] + html + node.tags[1];
 }
 
+function wrapEntity(content, entity, allowBlocks, block = false) {
+  const node = wrap(content, entityTags(entity, content.text, allowBlocks), block);
+  if (entity.type === 'date_time' && Number.isSafeInteger(entity.unix_time) && entity.unix_time >= 0) {
+    const date = new Date(entity.unix_time * 1000);
+    if (Number.isFinite(date.getTime())) node.dateTime = date.toISOString();
+  }
+  return node;
+}
+
 function regularText(text, sorted) {
   if (!sorted?.length || sorted.length > MAX_RICH_NODES) return literal(text);
 
@@ -161,7 +170,7 @@ function regularText(text, sorted) {
       } else {
         const content = readRange(entity.offset, limit, depth + 1);
         const block = BLOCK_ENTITY_TYPES.has(entity.type);
-        parts.push(wrap(content, entityTags(entity, content.text, true), block));
+        parts.push(wrapEntity(content, entity, true, block));
       }
       cursor = limit;
     }
@@ -194,7 +203,7 @@ function inline(value, state, depth) {
   let entity = value;
   if (value.type === 'url') entity = { type: 'text_link', url: value.url };
   if (value.type === 'email_address') entity = { type: 'text_link', url: `mailto:${value.email_address || ''}` };
-  const formatted = wrap(content, entityTags(entity, content.text, false));
+  const formatted = wrapEntity(content, entity, false);
   return value.type === 'mathematical_expression' ? { ...formatted, atomic: true } : formatted;
 }
 
@@ -284,9 +293,26 @@ function readBlock(block, state, depth) {
 }
 
 function source(root, command) {
+  const dateTimes = [];
+  function collectDates(node, start) {
+    if (node.dateTime && node.text) {
+      dateTimes.push({ start, end: start + node.text.length, text: node.text, iso: node.dateTime });
+    }
+    for (const part of node.parts || []) {
+      collectDates(part, start);
+      start += part.text.length + node.separator.length;
+    }
+  }
+  collectDates(root, 0);
   return {
     text: root.text,
     command,
+    dateTimes,
+    dateInput: (start = 0, end = root.text.length) => {
+      const match = dateTimes.find(date => date.start >= start && date.end <= end
+        && !root.text.slice(start, date.start).trim() && !root.text.slice(date.end, end).trim());
+      return match?.iso ?? root.text.slice(start, end);
+    },
     format: ({ allowBlocks = false } = {}, start = 0, end = root.text.length) => ({
       text: root.text.slice(start, end),
       html: render(root, allowBlocks, start, end)

@@ -59,6 +59,15 @@ describe('RideParamsHelper', () => {
       expect(error).toEqual({ key, parameter });
     });
 
+    it('uses the UTC timestamp of a Telegram entity as when', () => {
+      const text = '/newride\nwhen: Tomorrow evening';
+      const iso = '2026-12-17T17:00:41.000Z';
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text, entities: [{ type: 'date_time', offset: text.indexOf('Tomorrow'), length: 16, unix_time: Date.parse(iso) / 1000 }]
+      });
+      expect(result.params.when).toBe(iso);
+    });
+
     it('uses the same inline formula and nested style rules as wizard input', () => {
       const { formattedParams } = RideParamsHelper.parseFormattedRideParams({ rich_message: { blocks: [
         { type: 'paragraph', text: '/dupride #abc' },

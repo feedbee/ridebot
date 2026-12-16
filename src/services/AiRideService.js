@@ -109,7 +109,10 @@ Return ONLY valid JSON, no markdown, no explanation. Omit fields that are not me
       const richInstructions = options.richSources?.length
         ? '\n\nRich Text blocks are indexed in the input. When consecutive blocks from one message are intended as ride notes, return infoSource: {"message":1,"first":2,"last":5} using their actual indexes. Include all intended notes blocks, including quotes, photos, maps, formulas and dividers. Exclude instructions and blocks used for other ride fields. Also return the human-readable notes in info as a fallback if the block references cannot be resolved. For composed or paraphrased notes, return info alone.'
         : '';
-      return `${base}\n\n${mode}\n\nThis is a multi-turn conversation. Keep earlier details or edits that still apply. Later messages take priority over earlier ones for the same field.${richInstructions}`;
+      const dateInstructions = options.telegramDates?.length
+        ? '\n\nThe input includes exact UTC times from Telegram date tags. If a tag provides the ride start, copy its iso value into when. Use a later correction over an earlier tag. Ignore tags used for deadlines or other dates.'
+        : '';
+      return `${base}\n\n${mode}\n\nThis is a multi-turn conversation. Keep earlier details or edits that still apply. Later messages take priority over earlier ones for the same field.${richInstructions}${dateInstructions}`;
     }
 
     return `${base}\n\n${mode}`;
@@ -123,9 +126,11 @@ Return ONLY valid JSON, no markdown, no explanation. Omit fields that are not me
       const combined = dialogMessages
         .map((msg, i) => `[${i + 1}] ${msg.slice(0, MAX_INPUT_CHARS)}`)
         .join('\n');
-      return options.richSources?.length
-        ? `${combined}\n\nRich Text block index (text previews): ${JSON.stringify(options.richSources)}`
-        : combined;
+      const rich = options.richSources?.length
+        ? `\n\nRich Text block index (text previews): ${JSON.stringify(options.richSources)}` : '';
+      const dateTags = options.telegramDates?.map(({ text, ...date }) => ({ ...date, text: text.slice(0, 160) }));
+      const dates = dateTags?.length ? `\n\nTelegram date tags: ${JSON.stringify(dateTags)}` : '';
+      return combined + rich + dates;
     }
 
     // Follow-up re-parse: combine original + clarification

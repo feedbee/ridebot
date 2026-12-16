@@ -1063,12 +1063,13 @@ describe('MessageFormatter', () => {
       const announcement = messageFormatter.formatRideMessage(ride, null, { lang: 'en' });
       expect(preview).toContain(ride.additionalInfoHtml);
       expect(preview).toContain('<tg-time ');
-      expect(announcement.startsWith(preview)).toBe(true);
+      expect(preview.startsWith('<aside>Preview</aside>\n')).toBe(true);
+      expect(announcement.startsWith(preview.slice('<aside>Preview</aside>\n'.length))).toBe(true);
     });
 
     it.each(['en', 'ru'])('returns placeholder when title is null (%s)', (language) => {
       const result = messageFormatter.formatRidePreview({ title: null }, language);
-      expect(result).toBe(tr(language, 'wizard.preview.placeholder'));
+      expect(result).toBe(`<aside>${tr(language, 'wizard.preview.heading')}</aside>\n${tr(language, 'wizard.preview.placeholder')}`);
     });
 
     it.each(['en', 'ru'])('renders title-only header when other fields are null (%s)', (language) => {

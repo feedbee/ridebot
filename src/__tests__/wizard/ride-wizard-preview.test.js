@@ -165,11 +165,14 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
   describe('startWizard', () => {
     it('sends preview message first (index 0), wizard question second (index 1)', async () => {
       const ctx = createMockContext(123, 456, 'private', language);
+      wizard.messageFormatter = new MessageFormatter();
       await wizard.startWizard(ctx);
 
       expect(ctx._test.messages).toHaveLength(2);
       // Preview message is first (sent with the placeholder text)
-      expect(ctx._test.messages[0].text).toBe(tr('wizard.preview.placeholder'));
+      expect(ctx._test.messages[0].text).toBe(
+        `<aside>${tr('wizard.preview.heading')}</aside>\n${tr('wizard.preview.placeholder')}`
+      );
       // Wizard question is second
       expect(ctx._test.messages[1].text).toContain(tr('wizard.prompts.title'));
     });
@@ -215,6 +218,18 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
 
       expect(ctx.reply).not.toHaveBeenCalled();
       expect(state.primaryMessageId).toBe(10);
+    });
+
+    it('renders the cruising speed title above the instructional footer', async () => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      await wizard.startWizard(ctx, { title: 'Ride' });
+      wizard.wizardStates.get(wizard.getWizardStateKey(ctx.from.id, ctx.chat.id)).step = 'cruisingSpeed';
+
+      await wizard.sendWizardStep(ctx, true);
+
+      const [heading, ...instructions] = tr('wizard.prompts.cruisingSpeed').split('\n');
+      expect(ctx._test.editedMessages.at(-1).text.html)
+        .toBe(`<p>${heading}</p><footer>${instructions.join('<br>')}</footer>`);
     });
 
     it('shows the saved Rich Text in the field prompt when going back from confirmation', async () => {

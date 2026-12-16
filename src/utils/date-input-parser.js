@@ -14,7 +14,13 @@ export function parseDateTimeInput(text, options = {}) {
     withMissingMarker: config.isDev
   });
 
-  const parsedDate = DateParser.parseDateTime(text, { language });
+  // Telegram timestamps are absolute. Keep their precision and UTC offset.
+  const iso = typeof text === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text)
+    ? new Date(text)
+    : null;
+  const parsedDate = iso && Number.isFinite(iso.getTime()) && iso.toISOString() === text
+    ? { date: iso }
+    : DateParser.parseDateTime(text, { language });
   if (!parsedDate) {
     let errorMessage = translate('parsers.date.invalidFormat');
     

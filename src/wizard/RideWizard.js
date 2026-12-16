@@ -1,7 +1,7 @@
 import { toOutgoingMessage } from '../telegram/RichMessage.js';
 import { MAX_RICH_MESSAGE_LENGTH, truncateRichHtml } from '../telegram/rich-message-length.js';
 import { normalizeMeetingFields } from '../utils/start-points.js';
-import { richListMessage } from '../utils/rich-lists.js';
+import { normalizeRichLists } from '../utils/rich-lists.js';
 import { InlineKeyboard } from 'grammy';
 import { config } from '../config.js';
 import { DEFAULT_CATEGORY, VALID_CATEGORIES, getCategoryLabel } from '../utils/category-utils.js';
@@ -363,7 +363,8 @@ export class RideWizard {
         state.step = fieldConfig.nextStep;
       } else {
         // Validate input
-        const validationResult = fieldConfig.validator(inputText);
+        const value = fieldConfig.type === FieldType.DATE ? source.dateInput() : inputText;
+        const validationResult = fieldConfig.validator(value);
         
         if (!validationResult.valid) {
           shouldProceed = false;
@@ -522,12 +523,7 @@ export class RideWizard {
    */
   async updatePreviewMessage(ctx, state) {
     const language = this.getContextLanguage(ctx);
-    const rideObj = this.buildPreviewRideObject(state);
-    const hasAnyData = Object.values(rideObj).some(v => v != null && (!Array.isArray(v) || v.length > 0));
-    const previewText = hasAnyData
-      ? this.messageFormatter.formatRidePreview(rideObj, language)
-      : this.translate(ctx, 'wizard.preview.placeholder');
-    const preview = toOutgoingMessage(previewText);
+    const preview = toOutgoingMessage(this.messageFormatter.formatRidePreview(this.buildPreviewRideObject(state), language));
 
     if (!state.previewMessageId) {
       try {
@@ -570,57 +566,38 @@ export class RideWizard {
       await this.updatePreviewMessage(ctx, state);
     }
 
-    let message = '';
-    let keyboard = new InlineKeyboard();
-
     if (state.step === 'confirm') {
-      // Handle confirm step separately (special case)
       return this.sendConfirmStep(ctx, state, edit);
     }
 
-    // Get field configuration
-    const fieldConfig = getFieldConfig(state.step, ctx.lang);
-
-    if (fieldConfig) {
-      // Build message with current value
-      message = fieldConfig.prompt;
-
-      // Add current value if exists
-      const currentValue = this.getCurrentValueDisplay(state, fieldConfig, ctx);
-      if (currentValue) {
-        const label = this.translate(ctx, 'wizard.messages.currentValue');
-        const policy = formattedField(fieldConfig.dataKey);
-        const html = policy && state.data[policy.htmlKey];
-        if (html) {
-          const value = TelegramRichText.renderField(html, state.data[fieldConfig.dataKey], policy);
-          const prompt = message.replace(/\n/g, '<br>');
-          message = toOutgoingMessage(truncateRichHtml(
-            `<p>${prompt}<br><br>${escapeHtml(label)}:</p>${value}`,
-            MAX_RICH_MESSAGE_LENGTH,
-            this.translate(ctx, 'formatter.truncateMarker')
-          ));
-        } else {
-          message += `\n\n${label}: ${currentValue}`;
-        }
-      }
-
-      if (typeof message === 'string' && message.length > MAX_RICH_MESSAGE_LENGTH) {
-        message = toOutgoingMessage(truncateRichHtml(
-          richListMessage(message).html,
-          MAX_RICH_MESSAGE_LENGTH,
-          this.translate(ctx, 'formatter.truncateMarker')
-        ));
-      }
-
-      // Build keyboard based on field type
-      keyboard = this.buildFieldKeyboard(state, fieldConfig, ctx);
-    } else {
+    const field = getFieldConfig(state.step, ctx.lang);
+    if (!field) {
       console.error(`Unknown wizard step: ${state.step}`);
       return;
     }
 
-    // Send or edit the message
-    await this.sendOrEditMessage(ctx, state, message, keyboard, edit);
+    const [heading, ...instructions] = field.prompt.split('\n');
+    const footer = instructions.length ? `<footer>${instructions.join('<br>')}</footer>` : '';
+    let html = `<p>${heading}</p>${footer}`;
+    const currentValue = this.getCurrentValueDisplay(state, field, ctx);
+    if (currentValue) {
+      const label = escapeHtml(this.translate(ctx, 'wizard.messages.currentValue'));
+      const policy = formattedField(field.dataKey);
+      const storedHtml = policy && state.data[policy.htmlKey];
+      if (storedHtml) {
+        const value = TelegramRichText.renderField(storedHtml, state.data[field.dataKey], policy);
+        html += `<p>${label}:</p>${value}`;
+      } else {
+        html += normalizeRichLists(`<p>${label}: ${currentValue.replace(/\r\n?|\n/g, '<br>')}</p>`);
+      }
+    }
+
+    const message = toOutgoingMessage(truncateRichHtml(
+      html,
+      MAX_RICH_MESSAGE_LENGTH,
+      this.translate(ctx, 'formatter.truncateMarker')
+    ));
+    await this.sendOrEditMessage(ctx, state, message, this.buildFieldKeyboard(state, field, ctx), edit);
   }
 
   /**
@@ -758,16 +735,15 @@ export class RideWizard {
    * @param {boolean} edit - Whether to edit existing message
    */
   async sendOrEditMessage(ctx, state, message, keyboard, edit) {
-    const isRich = typeof message !== 'string' || message.includes('<ul>');
-    const payload = typeof message !== 'string' ? message : (isRich ? richListMessage(message) : message);
+    const isRich = typeof message !== 'string';
     const options = { reply_markup: keyboard, ...(isRich ? {} : { parse_mode: 'HTML' }) };
-    const send = () => isRich ? ctx.replyWithRichMessage(payload, options) : ctx.reply(payload, options);
+    const send = () => isRich ? ctx.replyWithRichMessage(message, options) : ctx.reply(message, options);
     try {
       let sentMessage;
       if (edit && state.primaryMessageId) {
         // Update existing message
         try {
-          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, payload, options);
+          sentMessage = await ctx.api.editMessageText(ctx.chat.id, state.primaryMessageId, message, options);
         } catch (error) {
           if (error.description?.includes('message is not modified') ||
               error.message?.includes('message is not modified')) {

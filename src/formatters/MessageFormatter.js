@@ -412,8 +412,9 @@ export class MessageFormatter {
       ? this.formatRideMessage(rideData, null, { lang: language, preview: true })
       : this.translate('wizard.preview.placeholder', {}, language);
     const footer = footerText ? `<p>${escapeHtml(footerText)}</p>` : '';
+    const heading = this.translate('wizard.preview.heading', {}, language);
     return truncateRichHtml(
-      body,
+      `<aside>${escapeHtml(heading)}</aside>\n${body}`,
       MessageFormatter.MAX_MESSAGE_LENGTH - (footer ? visibleHtmlLength(footer) : 0),
       this.translate('formatter.truncateMarker', {}, language)
     ) + footer;

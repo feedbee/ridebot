@@ -67,7 +67,7 @@ const createMockContext = (userId = 123, chatId = 456, chatType = 'private', lan
         return true;
       },
       editMessageText: async (chatId, messageId, text, extra = {}) => {
-        const message = { chatId, messageId, text, ...extra };
+        const message = { chatId, messageId, text: text?.html ?? text, ...extra };
         editedMessages.push(message);
         return message;
       },
@@ -262,7 +262,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardAction(ctx);
       
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.title'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.title').split('\n')[0]);
     });
     
     test('should prevent wizard actions in public chat', async () => {
@@ -317,7 +317,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardAction(ctx);
       
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.distance'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.distance').split('\n')[0]);
     });
   });
 
@@ -341,7 +341,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       
       // Verify message was updated
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.organizer'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.organizer').split('\n')[0]);
     });
 
     test('should handle invalid category selection', async () => {
@@ -382,7 +382,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       
       // Verify keep button is shown
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.category'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.category').split('\n')[0]);
       
       // Verify keyboard layout
       const keyboard = lastMessage.reply_markup.inline_keyboard;
@@ -502,7 +502,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardInput(ctx);
       
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.category'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.category').split('\n')[0]);
     });
 
     test('should handle date input', async () => {
@@ -525,7 +525,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardInput(ctx);
       
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.route'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.route').split('\n')[0]);
     });
 
     test('should handle invalid date input', async () => {
@@ -573,7 +573,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardInput(ctx);
       
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.distance'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.distance').split('\n')[0]);
     });
 
     test('should prefill parsed distance and duration but still show both steps', async () => {
@@ -598,14 +598,14 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       await wizard.handleWizardInput(ctx);
 
       let lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.distance'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.distance').split('\n')[0]);
       expect(lastMessage.text).toContain(`${tr('wizard.messages.currentValue')}: 60 ${tr('formatter.units.km')}`);
 
       ctx.match = ['wizard:keep', 'keep'];
       await wizard.handleWizardAction(ctx);
 
       lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.duration'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.duration').split('\n')[0]);
       expect(lastMessage.text).toContain(`${tr('wizard.messages.currentValue')}: 2${tr('formatter.units.hour')} 30${tr('formatter.units.min')}`);
     });
   });
@@ -815,7 +815,7 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
 
       expect(state.step).toBe('info');
       const lastMessage = ctx._test.editedMessages[ctx._test.editedMessages.length - 1];
-      expect(lastMessage.text).toContain(tr('wizard.prompts.info'));
+      expect(lastMessage.text).toContain(tr('wizard.prompts.info').split('\n')[0]);
     });
   });
 });

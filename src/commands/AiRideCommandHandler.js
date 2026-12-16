@@ -16,6 +16,29 @@ import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifec
 
 const MAX_DIALOG_MESSAGES = 10;
 
+function describeTelegramDates(source, start, message) {
+  return source.dateTimes.filter(date => date.start >= start).map(date => {
+    const lineStart = Math.max(start, source.text.lastIndexOf('\n', date.start - 1) + 1);
+    const lineEnd = source.text.indexOf('\n', date.end);
+    const label = source.text.slice(lineStart, date.start).trim();
+    const trailingText = source.text.slice(date.end, lineEnd < 0 ? undefined : lineEnd).trim();
+    const explicit = !trailingText && (/^(?:📅\s*)?(?:when|когда):$/i.test(label)
+      || (date.start === start && !source.text.slice(date.end).trim()));
+    return { message, text: date.text, iso: date.iso, explicit };
+  });
+}
+
+function resolveAiDate(value, dates, previousTag) {
+  const explicit = dates.filter(date => date.explicit);
+  if (explicit.length === 1) return explicit[0];
+  const matches = dates.filter(date => value?.trim() === date.text.trim() || value === date.iso);
+  if (matches.length === 1) return matches[0];
+  if (!explicit.length && previousTag && (!value || value === previousTag.iso || value.trim() === previousTag.text.trim())) {
+    return previousTag;
+  }
+  return null;
+}
+
 function describeRichSources(inputs) {
   return inputs.flatMap(({ source, start }, messageIndex) =>
     (source.blocks || []).flatMap((block, blockIndex) => {
@@ -338,10 +361,17 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     const requestVersion = state.messageCount;
     const isCurrent = () => this.states.get(stateKey) === state && state.messageCount === requestVersion;
     const richSources = describeRichSources(state.userSources);
+    const telegramDates = state.userSources.flatMap(({ source, start }, index) =>
+      describeTelegramDates(source, start, index + 1)
+    ).slice(-50);
+    const currentDates = telegramDates.filter(date => date.message === state.userSources.length);
+    const explicitDates = currentDates.filter(date => date.explicit);
+    if (explicitDates.length === 1) state.startDateTag = explicitDates[0];
     const { params: extracted, error } = await this.aiRideService.parseRideText('', {
       isUpdate: state.mode === 'update',
       dialogMessages: [...state.userMessages],
-      ...(richSources.length ? { richSources } : {})
+      ...(richSources.length ? { richSources } : {}),
+      ...(telegramDates.length ? { telegramDates } : {})
     });
 
     if (!isCurrent()) return;
@@ -356,9 +386,19 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     }
 
     const { params, notes } = restoreRichNotes(extracted, state.userSources, richSources);
+    state.startDateTag = resolveAiDate(params.when, currentDates, state.startDateTag);
+    if (state.startDateTag) params.when = state.startDateTag.iso;
     state.lastParams = params;
     state.formattedParams = findSourceFormatting(params, state.userSources);
     if (notes) state.formattedParams.info = notes;
+    if (params.when) {
+      const { error: dateError } = parseDateTimeInput(params.when, { language: ctx.lang });
+      if (dateError) {
+        await this._queuePreview(ctx, stateKey, state, isCurrent, dateError,
+          new InlineKeyboard().text(this.translate(ctx, 'buttons.cancel'), `airide:cancel:${stateKey}`));
+        return;
+      }
+    }
     if (params.meet !== undefined) {
       const meeting = parseMeetingPoints(state.mode === 'update' && params.meet === '-' ? '' : params.meet);
       if (meeting.error) {
@@ -563,7 +603,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     // date: AI param takes priority, else fall back to existing ride date
     if (params.when) {
       try {
-        const result = parseDateTimeInput(params.when);
+        const result = parseDateTimeInput(params.when, { language: options.language });
         preview.date = result?.date ?? null;
       } catch { /* show no date if parsing fails */ }
     } else if (existingRide?.date) {

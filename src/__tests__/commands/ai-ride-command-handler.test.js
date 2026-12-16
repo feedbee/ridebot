@@ -338,7 +338,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         previewMessageId: null, botMessageIds: []
       });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Test', when: 'tomorrow' }, error: null
+        params: { title: 'Test', when: 'tomorrow 9am' }, error: null
       });
       mockCtx.message = { text: 'Test ride tomorrow', message_id: 5 };
 
@@ -359,7 +359,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         previewMessageId: null, botMessageIds: []
       });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow' }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am' }, error: null
       });
       mockCtx.message = { text: 'final message', message_id: 10 };
 
@@ -392,7 +392,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
         previewMessageId: 50, botMessageIds: [50]
       });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow' }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am' }, error: null
       });
       mockCtx.api.editMessageText.mockRejectedValue(new Error('Bad Gateway'));
       mockCtx.message = { text: 'test', message_id: 5 };
@@ -666,7 +666,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     };
 
     it('shows the creator as organizer in create preview when organizer is empty', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am' });
 
       expect(preview.organizer).toBe('Alice Smith (@alice)');
       expect(mockRideService.resolveCreateOrganizer).toHaveBeenCalledWith(
@@ -678,13 +678,13 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
 
     it('shows the creator as organizer in create preview when organizer refers to self', async () => {
       const selfOrganizer = language === 'ru' ? 'я' : 'me';
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', organizer: selfOrganizer });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', organizer: selfOrganizer });
 
       expect(preview.organizer).toBe('Alice Smith (@alice)');
     });
 
     it('keeps explicit organizer in create preview when organizer is someone else', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', organizer: 'Bob' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', organizer: 'Bob' });
 
       expect(preview.organizer).toBe('Bob');
     });
@@ -715,7 +715,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     it('populates distance and duration in preview from route URL when AI did not extract them', async () => {
       routeParserSpy.mockResolvedValue({ routeLink: 'https://strava.com/routes/1', distance: 75, duration: 150 });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow', routes: ['https://strava.com/routes/1'] }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am', routes: ['https://strava.com/routes/1'] }, error: null
       });
       setupState();
       mockCtx.message = { text: 'Ride tomorrow https://strava.com/routes/1', message_id: 5 };
@@ -730,7 +730,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     it('does not overwrite dist/duration that AI already extracted', async () => {
       routeParserSpy.mockResolvedValue({ routeLink: 'https://strava.com/routes/1', distance: 75, duration: 150 });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow', routes: ['https://strava.com/routes/1'], dist: '60', duration: '2h' },
+        params: { title: 'Ride', when: 'tomorrow 9am', routes: ['https://strava.com/routes/1'], dist: '60', duration: '2h' },
         error: null
       });
       setupState();
@@ -746,7 +746,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     it('calls processRouteInfo only once even when the same route appears in multiple messages', async () => {
       routeParserSpy.mockResolvedValue({ routeLink: 'https://strava.com/routes/1', distance: 75, duration: 150 });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow', routes: ['https://strava.com/routes/1'] }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am', routes: ['https://strava.com/routes/1'] }, error: null
       });
       handler.states.set('42:100', {
         mode: 'create', rideId: null, ride: null,
@@ -765,7 +765,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     it('still renders preview without crashing when processRouteInfo throws', async () => {
       routeParserSpy.mockRejectedValue(new Error('network error'));
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow', route: 'https://strava.com/routes/1' }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am', route: 'https://strava.com/routes/1' }, error: null
       });
       setupState();
       mockCtx.message = { text: 'Ride tomorrow', message_id: 5 };
@@ -777,7 +777,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     it('still renders preview without crashing when processRouteInfo returns error', async () => {
       routeParserSpy.mockResolvedValue({ error: 'Invalid URL', routeLink: 'bad-url' });
       mockAiRideService.parseRideText.mockResolvedValue({
-        params: { title: 'Ride', when: 'tomorrow', route: 'bad-url' }, error: null
+        params: { title: 'Ride', when: 'tomorrow 9am', route: 'bad-url' }, error: null
       });
       setupState();
       mockCtx.message = { text: 'Ride tomorrow', message_id: 5 };
@@ -805,30 +805,30 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     };
 
     it('parses speed range into speedMin/speedMax', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', speed: '25-28' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', speed: '25-28' });
       expect(preview.speedMin).toBe(25);
       expect(preview.speedMax).toBe(28);
       expect(preview.additionalInfo).toBeNull();
     });
 
     it('parses average speed (single number) into speedMin===speedMax', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', speed: '26' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', speed: '26' });
       expect(preview.speedMin).toBe(26);
       expect(preview.speedMax).toBe(26);
     });
 
     it('parses duration string into minutes', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', duration: '5h' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', duration: '5h' });
       expect(preview.duration).toBe(300);
     });
 
     it('parses duration with hours and minutes', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', duration: '2h 30m' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', duration: '2h 30m' });
       expect(preview.duration).toBe(150);
     });
 
     it('puts info text in additionalInfo', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow', info: 'Bring lights' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am', info: 'Bring lights' });
       expect(preview.additionalInfo).toBe('Bring lights');
       expect(preview.speedMin).toBeNull();
     });
@@ -855,7 +855,7 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
     });
 
     it('shows the saved default category in a create preview when AI omits it', async () => {
-      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow' });
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow 9am' });
 
       expect(preview.category).toBe('mixed');
     });

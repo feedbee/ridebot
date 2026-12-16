@@ -501,6 +501,86 @@ describe('Scenario Harness Integration', () => {
     )).toBe(true);
   });
 
+  it('uses the exact Telegram start tag when AI omits its date', async () => {
+    const harness = await createScenarioHarness();
+    const date = '2025-01-11T17:00:41.000Z';
+    const unixTime = Date.parse(date) / 1000;
+    const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({ params: { title: 'Tagged start' }, error: null });
+
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/airide' } },
+      { type: 'paragraph', text: 'Tagged start' },
+      { type: 'paragraph', text: ['📅 Когда: ', { type: 'date_time', text: 'сб, 11 янв. в 18:00', unix_time: unixTime }] }
+    ] } });
+
+    expect(parse.mock.calls[0][1].telegramDates).toEqual([
+      expect.objectContaining({ iso: date, explicit: true })
+    ]);
+    expect(harness.outbox.replies.at(-1).richMessage.html).toContain(`<tg-time unix="${unixTime}">`);
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0].date.toISOString()).toBe(date);
+  });
+
+  it('retains the selected tag across edits and lets a later plain date replace it', async () => {
+    const harness = await createScenarioHarness();
+    const first = '2025-01-11T17:00:41.000Z';
+    const corrected = '2025-01-12T17:00:42.000Z';
+    const tag = iso => ({ type: 'date_time', text: 'Start time', unix_time: Date.parse(iso) / 1000 });
+    jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValueOnce({ params: { title: 'Ride', when: '2025-01-11T17:00:00.000Z' }, error: null })
+      .mockResolvedValueOnce({ params: { title: 'Ride', meet: 'Park' }, error: null })
+      .mockResolvedValueOnce({ params: { title: 'Ride', when: first }, error: null })
+      .mockResolvedValueOnce({ params: { title: 'Ride', when: '2025-01-13T17:00:00.000Z' }, error: null });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/airide' } },
+      { type: 'paragraph', text: ['When: ', tag(first)] }
+    ] } });
+    const previewHas = iso => expect(
+      (harness.outbox.edits.at(-1) || harness.outbox.replies.at(-1)).richMessage.html
+    ).toContain(`<tg-time unix="${Date.parse(iso) / 1000}">`);
+    previewHas(first);
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: ['Meet in the park. RSVP by ', tag('2025-01-10T17:00:00.000Z')] }
+    ] } });
+    previewHas(first);
+    await harness.dispatchRichMessage({ richMessage: { blocks: [{ type: 'paragraph', text: tag(corrected) }] } });
+    previewHas(corrected);
+    await harness.dispatchMessage({ text: 'Move it to Monday at 18:00' });
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0].date.toISOString()).toBe('2025-01-13T17:00:00.000Z');
+  });
+
+  it('takes a standalone native date tag as the wizard start time', async () => {
+    const harness = await createScenarioHarness();
+    const date = '2025-01-11T17:00:41.000Z';
+    await harness.dispatchMessage({ text: '/newride' });
+    await harness.dispatchMessage({ text: 'Ride with a tagged date' });
+    await harness.dispatchCallback({ data: 'wizard:skip' });
+    await harness.dispatchCallback({ data: 'wizard:skip' });
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'date_time', text: 'Saturday', unix_time: Date.parse(date) / 1000 } }
+    ] } });
+
+    const state = harness.bot.wizard.wizardStates.get('200:100');
+    expect(state.step).toBe('route');
+    expect(state.data.datetime.toISOString()).toBe(date);
+  });
+
+  it('explains an invalid AI date before confirmation and accepts a correction', async () => {
+    const harness = await createScenarioHarness();
+    jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValueOnce({ params: { title: 'Ride', when: 'tomorrow' }, error: null })
+      .mockResolvedValueOnce({ params: { title: 'Ride', when: 'tomorrow 11:00' }, error: null });
+    await harness.dispatchMessage({ text: '/airide Ride tomorrow' });
+    expect(harness.outbox.replies.at(-1).text).toContain("couldn't understand that date/time format");
+    expect(harness.listRides()).toHaveLength(0);
+
+    await harness.dispatchMessage({ text: 'At 11:00' });
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()).toHaveLength(1);
+  });
+
   it('copies original Rich Text notes selected by AI, including blocks with no plain equivalent', async () => {
     const harness = await createScenarioHarness();
     const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
@@ -845,8 +925,9 @@ describe('Scenario Harness Integration', () => {
       expect.arrayContaining([
         expect.objectContaining({
           chatId: chat.id,
-          text: expect.stringContaining('Sunrise Ride'),
-          options: expect.objectContaining({ parse_mode: 'HTML' }),
+          richMessage: expect.objectContaining({
+            html: expect.stringContaining('<p>Current value: Sunrise Ride</p>')
+          }),
         }),
       ])
     );

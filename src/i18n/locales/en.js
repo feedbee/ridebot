@@ -712,7 +712,7 @@ Click here to start a private chat: @botname
       date: '📅 When is the ride?\nYou can use natural language like:\n• tomorrow at 6pm\n• in 2 hours\n• this saturday 10am\n• 21 Jul 14:30',
       route: '🗺️ Please enter the route link (or skip):\n<i>Enter a dash (-) to clear/skip this field</i>',
       distance: '📏 Please enter the distance in kilometers (or skip):\n<i>Enter a dash (-) to clear/skip this field</i>',
-      duration: '⏱ Please enter the duration (e.g., \"2h 30m\", \"90m\", \"1.5h\"):\n<i>Enter a dash (-) to clear/skip this field</i>',
+      duration: '⏱ Please enter the duration:\nExamples: 2h 30m, 90m, 1.5h.\n<i>Enter a dash (-) to clear/skip this field</i>',
       speed: '⚡ Average moving speed in km/h or skip:\nThe average over the full route while moving, excluding stops; it includes climbs, descents, turns, and slow sections.\n• 25-28 — range\n• 25+ or 25- — minimum\n• -28 — maximum\n• 25 or ~25 — average\n<i>Enter a dash (-) to clear/skip this field</i>\nOne line is a common speed; multiple lines define groups A–E (maximum five).',
       cruisingSpeed: '🛣️ Cruising speed in km/h or skip:\nThe speed the group normally holds while riding on flat, fast sections.\n• 25-28 — range\n• 25+ or 25- — minimum\n• -28 — maximum\n• 25 or ~25 — average\n<i>Enter a dash (-) to clear/skip this field</i>\nOne line is a common speed; multiple lines define groups A–E (maximum five).',
       meet: '📍 Please enter the meeting point (or skip):\n<i>Enter a dash (-) to clear/skip this field</i>\n<i>For several starting points (up to five), begin with S1: and put S2:, S3: on new lines. Each point can span several lines. Without an initial marker, line breaks remain ordinary text.</i>',
@@ -734,7 +734,8 @@ Click here to start a private chat: @botname
       confirmPrompt: '👆 Review the preview above and confirm'
     },
     preview: {
-      placeholder: '🚲 <b>Ride preview</b><br><br><i>Fill in the details and the preview will appear here.</i>'
+      heading: 'Preview',
+      placeholder: '<p><i>Fill in the details and the preview will appear here.</i></p>'
     }
   },
   services: {

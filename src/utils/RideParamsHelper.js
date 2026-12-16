@@ -117,7 +117,7 @@ export class RideParamsHelper {
       } else if (key === 'meet') {
         meetingRanges.push({ start, end, value });
       } else {
-        params[key] = value;
+        params[key] = key === 'when' ? source.dateInput(start, end) : value;
       }
 
       const field = FORMATTED_PARAM_FIELDS[key];
