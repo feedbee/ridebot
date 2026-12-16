@@ -294,12 +294,14 @@ function readBlock(block, state, depth) {
 
 function source(root, command) {
   const dateTimes = [];
-  function collectDates(node, start) {
+  function collectDates(node, start, inContentBlock = false) {
+    // A paragraph inside a quote or list is still part of that enclosing block.
+    const nested = inContentBlock || (node.block === true && node.tags[0] !== '<p>');
     if (node.dateTime && node.text) {
-      dateTimes.push({ start, end: start + node.text.length, text: node.text, iso: node.dateTime });
+      dateTimes.push({ start, end: start + node.text.length, text: node.text, iso: node.dateTime, inContentBlock: nested });
     }
     for (const part of node.parts || []) {
-      collectDates(part, start);
+      collectDates(part, start, nested);
       start += part.text.length + node.separator.length;
     }
   }

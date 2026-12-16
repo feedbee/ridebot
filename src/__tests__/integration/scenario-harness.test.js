@@ -522,6 +522,32 @@ describe('Scenario Harness Integration', () => {
     expect(harness.listRides()[0].date.toISOString()).toBe(date);
   });
 
+  it.each(['quote', 'paragraph'])('keeps a tagged date in a selected notes %s separate from the requested start', async kind => {
+    const harness = await createScenarioHarness();
+    const start = '2025-01-11T17:00:00.000Z';
+    const quotedTime = Date.parse('2025-01-12T19:00:00.000Z') / 1000;
+    const parse = jest.spyOn(harness.bot.aiRideHandler.aiRideService, 'parseRideText')
+      .mockResolvedValue({ params: {
+        title: 'Ride', when: start, info: 'When: Sunday at 20:00',
+        infoSource: { message: 1, first: 2, last: 2 }
+      }, error: null });
+
+    const paragraph = {
+      type: 'paragraph', text: ['When: ', { type: 'date_time', text: 'Sunday at 20:00', unix_time: quotedTime }]
+    };
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: [{ type: 'bot_command', text: '/airide' }, ' Start Saturday at 18:00. Keep the quote in the notes.'] },
+      kind === 'quote' ? { type: 'blockquote', blocks: [paragraph] } : paragraph
+    ] } });
+
+    if (kind === 'quote') expect(parse.mock.calls[0][1].telegramDates).toBeUndefined();
+    const preview = harness.outbox.replies.at(-1).richMessage.html;
+    expect(preview).toContain(`<tg-time unix="${Date.parse(start) / 1000}">`);
+    expect(preview).toContain(`<p>When: <tg-time unix="${quotedTime}">`);
+    await harness.dispatchCallback({ data: 'airide:confirm:200:100' });
+    expect(harness.listRides()[0].date.toISOString()).toBe(start);
+  });
+
   it('retains the selected tag across edits and lets a later plain date replace it', async () => {
     const harness = await createScenarioHarness();
     const first = '2025-01-11T17:00:41.000Z';

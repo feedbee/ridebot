@@ -17,14 +17,16 @@ import { RIDE_ARCHIVE_AFTER_HOURS, isRideArchived } from '../services/ride-lifec
 const MAX_DIALOG_MESSAGES = 10;
 
 function describeTelegramDates(source, start, message) {
-  return source.dateTimes.filter(date => date.start >= start).map(date => {
+  return source.dateTimes.filter(date => !date.inContentBlock && date.start >= start &&
+    (!source.blocks || source.blocks.some(block => block.kind === 'paragraph' && date.start >= block.start && date.end <= block.end))
+  ).map(date => {
     const lineStart = Math.max(start, source.text.lastIndexOf('\n', date.start - 1) + 1);
     const lineEnd = source.text.indexOf('\n', date.end);
     const label = source.text.slice(lineStart, date.start).trim();
     const trailingText = source.text.slice(date.end, lineEnd < 0 ? undefined : lineEnd).trim();
     const explicit = !trailingText && (/^(?:📅\s*)?(?:when|когда):$/i.test(label)
       || (date.start === start && !source.text.slice(date.end).trim()));
-    return { message, text: date.text, iso: date.iso, explicit };
+    return { ...date, message, explicit };
   });
 }
 
@@ -68,9 +70,10 @@ function restoreRichNotes(params, inputs, availableBlocks) {
   if (start === undefined || end === undefined || selected.length !== last - first + 1) {
     return { params: rideParams };
   }
-  const notes = input.source.format({ allowBlocks: true }, Math.max(input.start, start), end);
+  const notesStart = Math.max(input.start, start);
+  const notes = input.source.format({ allowBlocks: true }, notesStart, end);
   if (!notes.text.trim()) return { params: rideParams };
-  return { params: { ...rideParams, info: notes.text }, notes };
+  return { params: { ...rideParams, info: notes.text }, notes, notesRange: { message, start: notesStart, end } };
 }
 
 function findFormattedValue(value, inputs, format) {
@@ -364,14 +367,12 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     const telegramDates = state.userSources.flatMap(({ source, start }, index) =>
       describeTelegramDates(source, start, index + 1)
     ).slice(-50);
-    const currentDates = telegramDates.filter(date => date.message === state.userSources.length);
-    const explicitDates = currentDates.filter(date => date.explicit);
-    if (explicitDates.length === 1) state.startDateTag = explicitDates[0];
     const { params: extracted, error } = await this.aiRideService.parseRideText('', {
       isUpdate: state.mode === 'update',
       dialogMessages: [...state.userMessages],
       ...(richSources.length ? { richSources } : {}),
-      ...(telegramDates.length ? { telegramDates } : {})
+      ...(telegramDates.length ? { telegramDates: telegramDates.map(({ message, text, iso, explicit }) =>
+        ({ message, text, iso, explicit })) } : {})
     });
 
     if (!isCurrent()) return;
@@ -385,8 +386,20 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       return;
     }
 
-    const { params, notes } = restoreRichNotes(extracted, state.userSources, richSources);
-    state.startDateTag = resolveAiDate(params.when, currentDates, state.startDateTag);
+    const { params, notes, notesRange } = restoreRichNotes(extracted, state.userSources, richSources);
+    const isNotesDate = date => notesRange && date?.message === notesRange.message
+      && date.start >= notesRange.start && date.end <= notesRange.end;
+    const message = state.userSources.length;
+    const dates = telegramDates.filter(date => !isNotesDate(date));
+    const currentDates = dates.filter(date => date.message === message);
+    // A newer reply can supersede an in-flight request that contained an explicit start.
+    const pending = dates.filter(date => date.explicit && date.message < message
+      && date.message > (state.resolvedDateMessage ?? 0));
+    const latestPending = pending.filter(date => date.message === pending.at(-1)?.message);
+    const previousTag = isNotesDate(state.startDateTag) ? null : state.startDateTag;
+    state.startDateTag = resolveAiDate(params.when, currentDates,
+      latestPending.length === 1 ? latestPending[0] : previousTag);
+    state.resolvedDateMessage = message;
     if (state.startDateTag) params.when = state.startDateTag.iso;
     state.lastParams = params;
     state.formattedParams = findSourceFormatting(params, state.userSources);
