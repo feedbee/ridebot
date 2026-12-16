@@ -188,12 +188,13 @@ export class RideWizard {
           break;
 
         case 'skip':
-          // Clear the current field value and move to next step using configuration
           const skipFieldConfig = getFieldConfig(state.step, ctx.lang);
           if (skipFieldConfig) {
-            // Clear the field value(s)
-            this.clearFieldValue(state, skipFieldConfig);
-            // Move to next step
+            if (skipFieldConfig.type === FieldType.CATEGORY) {
+              state.data.category = DEFAULT_CATEGORY;
+            } else {
+              this.clearFieldValue(state, skipFieldConfig);
+            }
             if (skipFieldConfig.nextStep) {
               state.step = skipFieldConfig.nextStep;
               await this.sendWizardStep(ctx, true);

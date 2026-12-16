@@ -403,10 +403,10 @@ describe.each(['en', 'ru'])('RideWizard (%s)', (language) => {
       ctx.match = ['wizard:skip', 'skip'];
       await wizard.handleWizardAction(ctx);
       
-      // Verify moved to next step without category
+      // Verify the default category is selected before advancing
       const stateKey = wizard.getWizardStateKey(ctx.from.id, ctx.chat.id);
       const state = wizard.wizardStates.get(stateKey);
-      expect(state.data.category).toBeUndefined();
+      expect(state.data.category).toBe('mixed');
       expect(state.step).toBe('organizer');
     });
   });

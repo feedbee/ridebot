@@ -10,6 +10,7 @@ import { RideWizard } from '../../wizard/RideWizard.js';
 import { MessageFormatter } from '../../formatters/MessageFormatter.js';
 import { jest } from '@jest/globals';
 import { t } from '../../i18n/index.js';
+import { DEFAULT_CATEGORY } from '../../utils/category-utils.js';
 
 // Mock storage
 class MockStorage {
@@ -286,7 +287,7 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       );
     });
 
-    it('updates preview after skipping a field', async () => {
+    it('shows the default category in the preview when category is skipped', async () => {
       const ctx = createMockContext(123, 456, 'private', language);
       await wizard.startWizard(ctx);
 
@@ -297,7 +298,10 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       ctx.match = ['wizard:skip', 'skip']; // skip category
       await wizard.handleWizardAction(ctx);
 
-      expect(mockMessageFormatter.formatRidePreview).toHaveBeenCalled();
+      expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ category: DEFAULT_CATEGORY }),
+        language
+      );
     });
 
     it.each(['я', 'me', 'myself'])('shows the creator immediately after entering organizer "%s"', async (organizer) => {
