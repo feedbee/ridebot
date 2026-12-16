@@ -1,6 +1,6 @@
 import { compactRichGoogleMapsLinks, formatGoogleMapsLinks } from '../utils/google-maps-links.js';
 import { getMeetingPoints, getStartPoints, formatMeetingPoints } from '../utils/start-points.js';
-import { normalizeRichLists } from '../utils/rich-lists.js';
+import { normalizeRichLists, RICH_SECTION_GAP } from '../utils/rich-lists.js';
 import { formatSpeedField, getPaceGroups, groupParticipants } from '../utils/pace-groups.js';
 import { config } from '../config.js';
 import { escapeHtml } from '../utils/html-escape.js';
@@ -16,6 +16,30 @@ import { parseTelegramChatLink } from '../utils/telegram-chat-link.js';
 
 function compactRideParagraphs(html) {
   return html.replace('</h3>\n<p>', '</h3>\n<p><br>').replace(/<\/p>\s*<p>/g, '<br><br>');
+}
+
+// The participation section owns the gap. Drop trailing soft breaks from the
+// notes, including before closing tags, while preserving newlines in code.
+function trimNotesTrailingBreaks(html) {
+  const tokens = html.match(/<[^>]+>|[^<]+/g) || [];
+  const suffix = [];
+  while (tokens.length) {
+    const token = tokens.at(-1);
+    if (/^<\/(?:pre|tg-math|tg-math-block)>$/.test(token)) break;
+    if (token === '<br>' || /^\s+$/.test(token)) {
+      tokens.pop();
+      continue;
+    }
+    if (token.startsWith('</')) {
+      suffix.push(tokens.pop());
+      continue;
+    }
+    const emptyWrapper = token.match(/^<(p|b|i|u|s|tg-spoiler|code|sub|sup|mark|a)(?:\s[^>]*)?>$/);
+    if (!emptyWrapper || suffix.at(-1) !== `</${emptyWrapper[1]}>`) break;
+    tokens.pop();
+    suffix.pop();
+  }
+  return tokens.join('') + suffix.reverse().join('');
 }
 
 function renderRideMeetingPoints(ride) {
@@ -309,11 +333,11 @@ export class MessageFormatter {
       ]);
     }
     if (ride.additionalInfo) {
-      const additionalInfo = ride.additionalInfoHtml ? compactRichGoogleMapsLinks(TelegramRichText.renderField(
+      const additionalInfo = trimNotesTrailingBreaks(ride.additionalInfoHtml ? compactRichGoogleMapsLinks(TelegramRichText.renderField(
         ride.additionalInfoHtml,
         ride.additionalInfo,
         { allowBlocks: true }
-      )) : formatGoogleMapsLinks(ride.additionalInfo).replace(/\r\n?|\n/g, '<br>');
+      )) : formatGoogleMapsLinks(ride.additionalInfo).replace(/\r\n?|\n/g, '<br>'));
       if (/<(?:p|pre|blockquote|ul|ol|table|figure|tg-math-block|h[1-6]|aside|footer|hr|details)(?:\s|>)/.test(additionalInfo)) {
         rideDetails += formatParagraph([
           `ℹ️ ${this.translate('formatter.labels.additionalInfo', {}, language)}:`
@@ -357,6 +381,7 @@ export class MessageFormatter {
       title: escapeRichText(ride.title),
       cancelledBadge: ride.cancelled ? ` ${this.translate('templates.cancelled', {}, language)}` : '',
       rideDetails,
+      participationGap: additionalInfoBlock ? RICH_SECTION_GAP : '',
       participantLimitLine,
       participantCount,
       participants: `${getPaceGroups(ride).length && joinedParticipants.length ? '<br>' : ''}${participantsList}`,

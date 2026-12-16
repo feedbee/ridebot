@@ -378,6 +378,41 @@ describe('MessageFormatter', () => {
       expect(result).toContain('<blockquote>Rain or shine</blockquote>');
     });
 
+    it.each([
+      ['📷', '<figure><img src="tg://photo?id=file_123"><figcaption>📷</figcaption></figure>'],
+      ['Lights', '<ul><li><p>Lights</p></li></ul>'],
+      ['Lights', '<table><tr><td>Lights</td></tr></table>'],
+      ['Lights', '<blockquote>Lights</blockquote>'],
+      ['Lights', '<p>Lights</p>']
+    ])('separates participants from the last rich notes block (%p, %s)', (additionalInfo, additionalInfoHtml) => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123', title: 'Ride', additionalInfo, additionalInfoHtml,
+        speedGroups: [{ min: 20, max: 22 }, { min: 24, max: 26 }]
+      }, { joined: [{ userId: 1, firstName: 'Alex' }], thinking: [], skipped: [] }, { lang: 'en' });
+
+      expect(result).toContain(`${additionalInfoHtml}\n<p>&#8288;<br>🚴 `);
+    });
+
+    it.each([
+      ['Lights\n\n', 'Lights<br><b><br></b>'],
+      ['Lights\n\u00a0', 'Lights<br>\u00a0']
+    ])('uses the normal section gap after trailing whitespace in inline notes', (additionalInfo, additionalInfoHtml) => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123', title: 'Ride', additionalInfo, additionalInfoHtml
+      }, null, { lang: 'en' });
+
+      expect(result).toContain('Additional info: Lights<br><br>🚴 ');
+    });
+
+    it('removes trailing empty rich paragraphs while keeping newlines in code', () => {
+      const result = messageFormatter.formatRideMessage({
+        id: '123', title: 'Ride', additionalInfo: 'Lights\ncode\n\n\n ',
+        additionalInfoHtml: '<p>Lights</p><pre><code>code\n\n</code></pre><p> </p>'
+      }, null, { lang: 'en' });
+
+      expect(result).toContain('<pre><code>code\n\n</code></pre>\n<p>&#8288;<br>🚴 ');
+    });
+
     it('does not nest a block appearing after inline additional text inside a paragraph', () => {
       const result = messageFormatter.formatRideMessage({
         id: '123',

@@ -307,7 +307,7 @@ id: abc123 (or #abc123)
     ride: `
 <h3>🚲 {title}{cancelledBadge}</h3>
 {rideDetails}
-<p>{participantLimitLine}🚴 {joinedLabel} ({participantCount}): {participants}{thinkingLine}{notInterestedLine}</p>
+<p>{participationGap}{participantLimitLine}🚴 {joinedLabel} ({participantCount}): {participants}{thinkingLine}{notInterestedLine}</p>
 {groupChatBlock}{shareBlock}{footerBlock}{cancelledInstructions}
     `.trim(),
 
