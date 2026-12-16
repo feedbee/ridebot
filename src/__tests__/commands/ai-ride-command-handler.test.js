@@ -854,6 +854,12 @@ describe.each(['en', 'ru'])('AiRideCommandHandler (%s)', (language) => {
       expect(previewArg.additionalInfo).toBe('Bring lights');
     });
 
+    it('shows the saved default category in a create preview when AI omits it', async () => {
+      const preview = await setupAndProcess({ title: 'Ride', when: 'tomorrow' });
+
+      expect(preview.category).toBe('mixed');
+    });
+
     it('hides notes and the organizer when AI clears them in update mode', () => {
       const ride = { title: 'Ride', additionalInfo: 'Bring lights', organizer: 'Alice' };
 

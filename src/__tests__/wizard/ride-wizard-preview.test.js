@@ -304,6 +304,25 @@ describe.each(['en', 'ru'])('RideWizard — Live Preview (%s)', (language) => {
       );
     });
 
+    it.each([
+      ['create', null],
+      ['update', { isUpdate: true, organizer: 'Original Club' }],
+      ['duplicate', { originalRideId: 'original', organizer: 'Original Club' }]
+    ])('shows the default organizer immediately after skip in %s mode', async (_mode, prefill) => {
+      const ctx = createMockContext(123, 456, 'private', language);
+      await wizard.startWizard(ctx, prefill);
+      ctx.message = { text: 'Test Ride', message_id: 10 };
+      await wizard.handleWizardInput(ctx);
+      ctx.match = ['wizard:skip', 'skip'];
+      await wizard.handleWizardAction(ctx); // category
+      await wizard.handleWizardAction(ctx); // organizer
+
+      expect(mockMessageFormatter.formatRidePreview).toHaveBeenLastCalledWith(
+        expect.objectContaining({ organizer: 'Test User (@testuser)' }),
+        language
+      );
+    });
+
     it.each(['я', 'me', 'myself'])('shows the creator immediately after entering organizer "%s"', async (organizer) => {
       const ctx = createMockContext(123, 456, 'private', language);
       await wizard.startWizard(ctx);

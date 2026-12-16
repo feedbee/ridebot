@@ -538,7 +538,7 @@ export class AiRideCommandHandler extends BaseCommandHandler {
     const preview = {
       title:        params.title     || existingRide?.title       || null,
       date:         null,
-      category:     null,
+      category:     normalizeCategory(params.category ?? existingRide?.category),
       organizer:    this._resolvePreviewOrganizer(params, state, options),
       meetingPoint: existingRide?.meetingPoint || null,
       meetingPoints: existingRide?.meetingPoints,
@@ -576,12 +576,6 @@ export class AiRideCommandHandler extends BaseCommandHandler {
       preview.duration = durationResult.duration ?? null;
     } else if (existingRide?.duration != null) {
       preview.duration = existingRide.duration; // already in minutes
-    }
-
-    // category: AI param takes priority, else fall back to existing
-    const categoryStr = params.category || existingRide?.category || null;
-    if (categoryStr) {
-      preview.category = normalizeCategory(categoryStr);
     }
 
     for (const prefix of ['speed', 'cruisingSpeed']) {

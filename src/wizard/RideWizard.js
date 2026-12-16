@@ -190,11 +190,8 @@ export class RideWizard {
         case 'skip':
           const skipFieldConfig = getFieldConfig(state.step, ctx.lang);
           if (skipFieldConfig) {
-            if (skipFieldConfig.type === FieldType.CATEGORY) {
-              state.data.category = DEFAULT_CATEGORY;
-            } else {
-              this.clearFieldValue(state, skipFieldConfig);
-            }
+            this.clearFieldValue(state, skipFieldConfig);
+            this.applyFieldDefault(ctx, state, skipFieldConfig.dataKey);
             if (skipFieldConfig.nextStep) {
               state.step = skipFieldConfig.nextStep;
               await this.sendWizardStep(ctx, true);
@@ -386,18 +383,6 @@ export class RideWizard {
           state.requiresReschedule = false;
         }
 
-        if (!state.isUpdate && fieldConfig.dataKey === 'organizer') {
-          const submittedOrganizer = state.data.organizer;
-          state.data.organizer = this.rideService.resolveCreateOrganizer(
-            state.data.organizer,
-            UserProfile.fromTelegramUser(ctx.from),
-            { language: this.getContextLanguage(ctx) }
-          );
-          if (state.data.organizer !== submittedOrganizer) {
-            state.data.organizerHtml = null;
-          }
-        }
-        
         // Handle post-processing (e.g., route parsing)
         if (fieldConfig.postProcess) {
           state.step = await fieldConfig.postProcess(inputText, state);
@@ -405,6 +390,8 @@ export class RideWizard {
           state.step = fieldConfig.nextStep;
         }
       }
+
+      this.applyFieldDefault(ctx, state, fieldConfig.dataKey);
 
       // Delete error messages and user inputs in reverse order (newest first)
       for (const messageId of state.errorMessageIds.reverse()) {
@@ -422,6 +409,21 @@ export class RideWizard {
       }
     } catch (error) {
       console.error('Error in handleWizardInput:', error);
+    }
+  }
+
+  applyFieldDefault(ctx, state, fieldKey) {
+    if (fieldKey === 'category') {
+      state.data.category ||= DEFAULT_CATEGORY;
+    }
+    if (fieldKey === 'organizer' && (!state.isUpdate || !state.data.organizer)) {
+      const current = state.data.organizer;
+      state.data.organizer = this.rideService.resolveCreateOrganizer(
+        current,
+        UserProfile.fromTelegramUser(ctx.from),
+        { language: this.getContextLanguage(ctx) }
+      );
+      if (state.data.organizer !== current) state.data.organizerHtml = null;
     }
   }
 
@@ -730,30 +732,7 @@ export class RideWizard {
    * @param {boolean} edit - Whether to edit existing message
    */
   async sendConfirmStep(ctx, state, edit) {
-    if (!state.isUpdate) {
-      state.data.organizer = this.rideService.resolveCreateOrganizer(
-        state.data.organizer,
-        UserProfile.fromTelegramUser(ctx.from),
-        { language: this.getContextLanguage(ctx) }
-      );
-    } else if (!state.data.organizer) {
-      // Preserve the existing update-flow fallback for legacy wizard states.
-      // Format organizer name in the same format as participant names but without the link
-      let organizerName = '';
-      if (ctx.from.first_name || ctx.from.last_name) {
-        const fullName = `${ctx.from.first_name || ''} ${ctx.from.last_name || ''}`.trim();
-        if (ctx.from.username) {
-          organizerName = `${fullName} (@${ctx.from.username})`;
-        } else {
-          organizerName = fullName;
-        }
-      } else if (ctx.from.username) {
-        organizerName = ctx.from.username.includes(' ') ? ctx.from.username : `@${ctx.from.username}`;
-      }
-      state.data.organizer = organizerName;
-    }
-    
-    // Update preview now that organizer is set (so preview shows auto-filled organizer)
+    this.applyFieldDefault(ctx, state, 'organizer');
     await this.updatePreviewMessage(ctx, state);
 
     // Simplified confirm prompt (preview above already shows all details)
