@@ -225,6 +225,9 @@ describe('Scenario Harness Integration', () => {
     expect(harness.outbox.replies[0].richMessage?.html).toContain('</h3>\n<p>');
     expect(harness.outbox.replies[0].richMessage?.html).not.toContain('<br><br>');
     expect(harness.outbox.replies[0].richMessage?.html).toContain('/newride');
+    expect(harness.outbox.replies[0].richMessage?.html).toContain('Ride announcement formatting');
+    expect(harness.outbox.replies[0].richMessage?.html).toContain('info: &lt;&lt;');
+    expect(harness.outbox.replies[0].richMessage?.html).toContain('&gt;&gt;');
     expect(harness.outbox.replies[1].richMessage?.html).toContain('<h2>Managing Rides</h2>');
     expect(harness.outbox.replies[1].richMessage?.html).not.toContain('<br><br>');
     expect(harness.outbox.replies[1].richMessage?.html).toContain('/settings');
@@ -648,6 +651,46 @@ describe('Scenario Harness Integration', () => {
     expect(prompt).not.toContain(title);
     expect(prompt).toContain('T'.repeat(3900));
     expect(harness.bot.wizard.wizardStates.get('200:100').data.title).toBe(title);
+  });
+
+  it('retains native blocks in a multiline parameter, including a delimiter inside code', async () => {
+    const harness = await createScenarioHarness();
+    const notes = [
+      { type: 'pre', text: 'first\n>>\nlast' },
+      { type: 'photo', photo: [{ file_id: 'photo_file_123' }] }
+    ];
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/newride' } },
+      { type: 'paragraph', text: 'title: Rich ride' },
+      { type: 'paragraph', text: 'when: tomorrow 11:00' },
+      { type: 'paragraph', text: 'info: <<' },
+      ...notes,
+      { type: 'paragraph', text: '>>' },
+      { type: 'paragraph', text: 'dist: 35' }
+    ] } });
+
+    const [ride] = harness.listRides();
+    expect(ride).toMatchObject({ additionalInfo: 'first\n>>\nlast\n📷', distance: 35 });
+    expect(harness.outbox.replies.find(reply => reply.richMessage?.media)?.richMessage.media[0].media.media)
+      .toBe('photo_file_123');
+
+    await harness.dispatchMessage({ text: `/updateride #${ride.id}\ninfo: <<\nno closing marker` });
+    expect(harness.outbox.replies.at(-1).text).toContain('Close the multiline value for info');
+    expect(harness.getRide(ride.id).additionalInfo).toBe(ride.additionalInfo);
+
+    await harness.dispatchMessage({ text: `/dupride #${ride.id}\ntitle: <<\nRide copy\nfor Sunday\n>>` });
+    expect(harness.listRides()[1]).toMatchObject({ title: 'Ride copy\nfor Sunday', additionalInfo: ride.additionalInfo });
+
+    await harness.dispatchRichMessage({ richMessage: { blocks: [
+      { type: 'paragraph', text: { type: 'bot_command', text: '/updateride' } },
+      { type: 'paragraph', text: 'info: <<' },
+      { type: 'blockquote', blocks: [{ type: 'paragraph', text: 'New notes' }] },
+      { type: 'paragraph', text: '>>' },
+      { type: 'paragraph', text: `id: ${ride.id}` }
+    ] } });
+    expect(harness.getRide(ride.id)).toMatchObject({
+      additionalInfo: 'New notes', additionalInfoHtml: '<blockquote><p>New notes</p></blockquote>'
+    });
   });
 
   it('keeps the previous wizard value after an unsupported Rich Message without text', async () => {

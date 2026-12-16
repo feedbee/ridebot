@@ -2,6 +2,7 @@ import { escapeHtml } from './html-escape.js';
 import { safeUrl, validDateTimeFormat, validMap, validateStoredHtml } from './ride-rich-html.js';
 
 const MAX_RICH_DEPTH = 16;
+const BLOCK_ENTITY_TYPES = new Set(['blockquote', 'expandable_blockquote', 'pre']);
 const asArray = value => Array.isArray(value) ? value : [];
 const MAX_RICH_NODES = 500;
 const MAX_RICH_TEXT_LENGTH = 32768;
@@ -144,8 +145,7 @@ function render(node, allowBlocks, start, end, keepParagraph = false) {
   return node.tags[0] + html + node.tags[1];
 }
 
-function regularText(text, entities) {
-  const sorted = validateEntityRanges(text, entities);
+function regularText(text, sorted) {
   if (!sorted?.length || sorted.length > MAX_RICH_NODES) return literal(text);
 
   let index = 0;
@@ -160,7 +160,7 @@ function regularText(text, entities) {
         parts.push(literal(text.slice(entity.offset, limit)));
       } else {
         const content = readRange(entity.offset, limit, depth + 1);
-        const block = ['blockquote', 'expandable_blockquote', 'pre'].includes(entity.type);
+        const block = BLOCK_ENTITY_TYPES.has(entity.type);
         parts.push(wrap(content, entityTags(entity, content.text, true), block));
       }
       cursor = limit;
@@ -369,6 +369,12 @@ export class TelegramRichText {
       return parsed;
     }
     const text = typeof message?.text === 'string' ? message.text : '';
-    return source(text.length > MAX_RICH_TEXT_LENGTH ? literal(text) : regularText(text, message?.entities));
+    const entities = text.length <= MAX_RICH_TEXT_LENGTH ? validateEntityRanges(text, message?.entities) : null;
+    const parsed = source(regularText(text, entities));
+    const blocks = entities?.filter(entity => BLOCK_ENTITY_TYPES.has(entity.type)) || [];
+    parsed.isInsideBlockEntity = (offset, start) => blocks.some(entity =>
+      entity.offset >= start && entity.offset <= offset && offset < entity.offset + entity.length
+    );
+    return parsed;
   }
 }

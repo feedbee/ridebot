@@ -19,6 +19,46 @@ describe('RideParamsHelper', () => {
   });
 
   describe('parseFormattedRideParams', () => {
+    it('keeps multiline values and mixes list blocks with repeated parameters', () => {
+      const text = [
+        '/newride', 'title: <<', 'Saturday', 'morning', '>>',
+        'meet: <<', 'Park', 'South entrance', '>>', 'meet: Station',
+        'speed: <<', '20', '25-27', '>>', 'speed: 30',
+        'info: <<', 'Bring lights', '', 'speed: 12', '>>'
+      ].join('\r\n');
+      const result = RideParamsHelper.parseFormattedRideParams({
+        text, entities: [{ type: 'bold', offset: text.indexOf('South entrance'), length: 14 }]
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.unknownParams).toEqual([]);
+      expect(result.params).toEqual({
+        title: 'Saturday\r\nmorning', meet: ['Park\r\nSouth entrance', 'Station'],
+        speed: ['20', '25-27', '30'], info: 'Bring lights\r\n\r\nspeed: 12'
+      });
+      expect(result.formattedParams.meet.html).toBe('S1: Park\r\n<b>South entrance</b><br>S2: Station');
+    });
+
+    it('treats a delimiter inside a Telegram code block as notes content', () => {
+      const body = 'first\n>>\nlast';
+      const text = `/updateride #abc\ninfo: <<\n${body}\n>>\ndist: 25`;
+      const parsed = RideParamsHelper.parseFormattedRideParams({
+        text, entities: [{ type: 'pre', offset: text.indexOf(body), length: body.length }]
+      });
+
+      expect(parsed.params).toEqual({ info: body, dist: '25' });
+      expect(parsed.formattedParams.info.html).toBe('<pre><code>first\n&gt;&gt;\nlast</code></pre>');
+    });
+
+    it.each([
+      ['info: <<\nLights', 'multilineUnclosed', 'info'],
+      ['info: <<\n\n>>', 'multilineEmpty', 'info'],
+      ['when: <<\ntomorrow\n>>', 'multilineUnsupported', 'when']
+    ])('reports malformed multiline input %p', (input, key, parameter) => {
+      const { error } = RideParamsHelper.parseFormattedRideParams({ text: `/newride\n${input}` });
+      expect(error).toEqual({ key, parameter });
+    });
+
     it('uses the same inline formula and nested style rules as wizard input', () => {
       const { formattedParams } = RideParamsHelper.parseFormattedRideParams({ rich_message: { blocks: [
         { type: 'paragraph', text: '/dupride #abc' },

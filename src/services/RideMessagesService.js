@@ -91,7 +91,10 @@ export class RideMessagesService {
     }
     
     // Then check if ID is provided in parameters
-    const { params: parsedParams } = RideParamsHelper.parseRideParams(message.text);
+    const { params: parsedParams, error } = RideParamsHelper.parseFormattedRideParams(message);
+    if (error) {
+      return { rideId: null, error: this.translate(language, `commands.common.${error.key}`, { parameter: error.parameter }) };
+    }
     if (parsedParams && parsedParams.id) {
       // Remove any leading # from the ID parameter
       const cleanId = parsedParams.id.replace(/^#/, '');

@@ -65,7 +65,8 @@ export function incomingRideId(ctx) {
   const isRideCommand = /^\/(?:updateride|cancelride|deleteride|listparticipants|dupride|resumeride|shareride|unshareride|settings|declineparticipant|joinchat|detach|attach)(?:@\w+)?(?:\s|$)/i.test(firstLine);
   // Match the command service's positional-ID and multiline parameter rules.
   const command = isRideCommand ? firstLine.match(/^\/(\w+)(@\w+)?(\s+#?(\w+))?/i) : null;
-  const parameterId = isRideCommand ? RideParamsHelper.parseRideParams(text).params.id?.replace(/^#/, '') : null;
+  const parsed = isRideCommand && !command?.[4] ? RideParamsHelper.parseFormattedRideParams(ctx.message) : null;
+  const parameterId = parsed && !parsed.error ? parsed.params.id?.replace(/^#/, '') : null;
   const calendar = text.match(/^\/start(?:@\w+)?\s+calendar_(\w+)\s*$/i);
   const aiUpdate = text.match(/^\/airide\s+#([a-zA-Z0-9]+)(?:\s|$)/i);
   return command?.[4] || parameterId || calendar?.[1] || aiUpdate?.[1] || messageRideId(ctx.message?.reply_to_message)

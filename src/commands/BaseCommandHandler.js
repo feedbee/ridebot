@@ -205,7 +205,12 @@ export class BaseCommandHandler {
     const message = typeof messageOrText === 'string'
       ? { ...ctx.message, text: messageOrText }
       : messageOrText;
-    const { params, formattedParams, unknownParams } = RideParamsHelper.parseFormattedRideParams(message);
+    const { params, formattedParams, unknownParams, error } = RideParamsHelper.parseFormattedRideParams(message);
+
+    if (error) {
+      await ctx.reply(this.translate(ctx, `commands.common.${error.key}`, { parameter: error.parameter }));
+      return { params, formattedParams, hasUnknownParams: true };
+    }
     
     if (unknownParams.length > 0) {
       const validParams = RideParamsHelper.getValidParams(ctx.lang);

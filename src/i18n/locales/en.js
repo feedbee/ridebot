@@ -39,6 +39,11 @@ export const en = {
 <h2>Ride Announcement Bot Help</h2>
 <p>Ride Announcement Bot helps you create and schedule rides, share them across chats, track participants, manage ride settings, attach private groups, and keep published announcements in sync. For a brief overview of the main features and how to use the bot, see /start.</p>
 
+<h3>Ride announcement formatting</h3>
+<p>Telegram formatting is preserved in <b>Meeting point</b>, <b>Organizer</b> and <b>Additional info</b>. Supported inline styles include bold, italic, underlining, strikethrough, monospace, spoilers, highlighting, subscript and superscript. Links, mentions, custom emoji, Telegram date and time, and inline formulas are also supported.</p>
+<p><b>Additional info</b> also supports paragraphs, lists, quotes and expandable quotes, pull quotes, code blocks, headings, footers, dividers, tables, maps, formulas and photos. In the wizard, send these as one message at the Additional info step. In a command, place the native Rich Text blocks between the <code>info: &lt;&lt;</code> and <code>&gt;&gt;</code> paragraphs. AI Write preserves rich blocks when it selects them from your original input.</p>
+<p>The title and structured fields such as date, category and speed use their own display formats.</p>
+
 <h3>➕ Creating a New Ride</h3>
 <p>For Pace Groups, repeat speed: or cruisingSpeed: parameters (up to five values), or enter one speed per line in the wizard. Groups follow input order. After joining, selecting Thinking, or applying, choose A–E using the second button row.</p>
 <p>Create a new ride:<br>1. Using the wizard (recommended):<br>Simply send /newride command without any parameters to start an interactive wizard that will guide you through each step. <i>(Note: Wizard mode is only available in private chats with the bot)</i></p>
@@ -62,6 +67,21 @@ settings.notifyParticipation: yes/no — notify the creator when participants ch
 settings.requireParticipationApproval: yes/no — creator approval required to join (optional)
 settings.allowReposts: yes/no — allow other users to repost this ride with /shareride (optional)
 settings.participantLimit: 0-1000 — maximum joined participants; 0 means unlimited (optional)
+</pre>
+<p>For a multiline value, put <code>&lt;&lt;</code> after the parameter and colon and close it with <code>&gt;&gt;</code> on its own line. This works with <code>title</code>, <code>organizer</code>, <code>meet</code>, <code>info</code>, <code>route</code>, <code>speed</code> and <code>cruisingSpeed</code>. Inside a route or speed block, enter one item per line. Repeat <code>meet</code> for several starting points. The same syntax works with /updateride and /dupride.</p>
+<pre>
+/newride
+title: Sunday ride
+when: tomorrow 10:00
+meet: &lt;&lt;
+Park entrance
+Wait by the north gate.
+&gt;&gt;
+info: &lt;&lt;
+Bring lights.
+
+We return through the forest.
+&gt;&gt;
 </pre>
 
 <p>Example:</p>
@@ -409,6 +429,9 @@ Click here to start a private chat: @botname
       rideNotFoundById: 'Ride #{id} not found',
       rideNotFoundByIdWithDot: 'Ride #{id} not found.',
       errorAccessingRideData: 'Error accessing ride data',
+      multilineUnsupported: 'Parameter {parameter} does not accept a multiline value.',
+      multilineUnclosed: 'Close the multiline value for {parameter} with >> on its own line.',
+      multilineEmpty: 'Enter a value between << and >> for {parameter}.',
       unknownParameters: 'Unknown parameter(s): {params}',
       validParameters: 'Valid parameters are:',
       onlyCreatorAction: 'Only the ride creator can perform this action.',

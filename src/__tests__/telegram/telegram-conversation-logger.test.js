@@ -360,6 +360,16 @@ describe('TelegramConversationLogger', () => {
     expect(parseEvents(output)[0].ride_id).toBe(rideId);
   });
 
+  it('ignores a parameter-like line in a multiline code block when logging the ride ID', async () => {
+    const body = 'first\n>>\nid: fake\nlast';
+    const text = `/updateride\nid: real\ninfo: <<\n${body}\n>>`;
+    const ctx = messageContext({ text, chat: { id: 111, type: 'private' } });
+    ctx.message.entities = [{ type: 'pre', offset: text.indexOf(body), length: body.length }];
+
+    await logger.middleware(ctx, async () => {});
+    expect(parseEvents(output)[0].ride_id).toBe('real');
+  });
+
   it('does not infer the destination topic for another message in the same chat', async () => {
     const ctx = messageContext();
     await logger.middleware(ctx, async () => {
